@@ -58,6 +58,9 @@ type PA struct {
 	LowCutHz        float64 `json:"lowCutHz"`
 	LowShelfHz      float64 `json:"lowShelfHz"`
 	LowShelfDb      float64 `json:"lowShelfDb"`
+	PresenceHz      float64 `json:"presenceHz"`
+	PresenceDb      float64 `json:"presenceDb"`
+	PresenceQ       float64 `json:"presenceQ"`
 	HighShelfHz     float64 `json:"highShelfHz"`
 	HighShelfDb     float64 `json:"highShelfDb"`
 	CompThresholdDb float64 `json:"compThresholdDb"`
@@ -78,9 +81,13 @@ type Sub struct {
 
 type Spatial struct {
 	HrirSet         string  `json:"hrirSet"`
+	HeadShadow      float64 `json:"headShadow"`
 	DistanceRolloff float64 `json:"distanceRolloff"`
 	AirAbsorption   float64 `json:"airAbsorption"`
-	DirectLevelDb   float64 `json:"directLevelDb"`
+	// 基準点(FOH)での空気吸収の損失を、PAのEQで補う割合(0〜1)と、持ち上げの上限(dB)。直接音と残響の励起に効く。
+	AirCompensation      float64 `json:"airCompensation"`
+	AirCompensationMaxDb float64 `json:"airCompensationMaxDb"`
+	DirectLevelDb        float64 `json:"directLevelDb"`
 }
 
 type Reverb struct {
@@ -98,6 +105,11 @@ type Reverb struct {
 	// 実際の会場は、空気や壁・客席の吸収で、高域ほど早く減衰する。
 	HighDecayScale float64 `json:"highDecayScale"`
 	HighDecayHz    float64 `json:"highDecayHz"`
+	// 残響の立ち上がり(ms)。プリディレイの後、残響がこの時間をかけて0から積み上がる
+	// (実際の会場は、まばらな初期反射から密な残響へ育つ)。BuildUpMs は中高域、LowBuildUpMs は低域
+	// (LowCrossoverHz 以下)。立ち上がりの後の残響(尾)のレベルは変わらない。
+	BuildUpMs    float64 `json:"buildUpMs"`
+	LowBuildUpMs float64 `json:"lowBuildUpMs"`
 }
 
 type Output struct {

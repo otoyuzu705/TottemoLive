@@ -11,7 +11,7 @@ import (
 
 // 残響は、最初に届く音(いちばん近いメインスピーカーの直接音)から始まる。
 func TestFirstArrival(t *testing.T) {
-	p := project.New()
+	p := baseProject()
 	p.Venue.Speakers = []project.Speaker{{ID: "L", X: -12, Y: 0, Z: 8}, {ID: "R", X: 3, Y: 0, Z: 8}}
 	p.Listener = project.Listener{X: 4, Y: 20, Z: 1.2}
 	_, _, near := spatial.Direction(4, 20, 1.2, 0, 3, 0, 8) // 近いのは R
@@ -56,20 +56,21 @@ func TestMixDelaysReverb(t *testing.T) {
 	mix(g, direct, reverb, delay)
 }
 
-// 残響のゲインは会場の物理的な値: 臨界距離にいるとき、メイン全部の直接音と同じ大きさ(D/R = 0 dB)。
+// 残響のゲインは会場の物理的な値: 臨界距離にいるとき、メイン全部の直接音のエネルギーの和と同じ大きさ(D/R = 0 dB)。
+// 拡散音場のエネルギーは各スピーカーのエネルギーの和なので、ゲインは1本の √本数 倍(振幅の和の 本数 倍ではない)。
 // 残響はリスナーの位置に依らず、直接音は距離で変わる。reverb.mix は基準値のとき物理値、0で無し、1で約+9 dB。
 func TestMixGainsPhysicalReverb(t *testing.T) {
 	arena, _ := venue.Get("arena")
-	p := project.New() // アリーナ、メイン2本、mix は基準値
+	p := baseProject() // アリーナ、メイン2本、mix は基準値
 	g := mixGainsFor(p, arena)
 	dc := venue.CriticalDistanceM(arena, p.Reverb.DecayScale)
-	directAtDc := float64(len(p.Venue.Speakers)) * spatial.Gain(dc, p.Spatial.DistanceRolloff)
+	directAtDc := math.Sqrt(float64(len(p.Venue.Speakers))) * spatial.Gain(dc, p.Spatial.DistanceRolloff)
 	if math.Abs(float64(g.reverb)-directAtDc) > 1e-6 {
 		t.Errorf("reverb gain %.4f, want the direct gain at the critical distance %.4f", g.reverb, directAtDc)
 	}
 	// D/R は距離で変わる: 臨界距離の半分の席では直接音が +6 dB、倍の席では -6 dB
 	dr := func(d float64) float64 {
-		return 20 * math.Log10(float64(len(p.Venue.Speakers))*spatial.Gain(d, 1)/float64(g.reverb))
+		return 20 * math.Log10(math.Sqrt(float64(len(p.Venue.Speakers)))*spatial.Gain(d, 1)/float64(g.reverb))
 	}
 	if math.Abs(dr(dc)) > 1e-6 || math.Abs(dr(dc/2)-6.02) > 0.05 || math.Abs(dr(dc*2)+6.02) > 0.05 {
 		t.Errorf("D/R at dc/2, dc, 2dc: %.2f %.2f %.2f dB", dr(dc/2), dr(dc), dr(dc*2))
@@ -95,7 +96,7 @@ func TestMixGainsPhysicalReverb(t *testing.T) {
 	}
 	// 会場が大きい(臨界距離が遠い)ほど、残響は直接音に対して小さい: 野外のほうがアリーナより小さい
 	out, _ := venue.Get("outdoor")
-	p = project.New()
+	p = baseProject()
 	if mixGainsFor(p, out).reverb >= mixGainsFor(p, arena).reverb {
 		t.Error("an open-air venue should have a quieter reverb than an arena")
 	}
@@ -105,7 +106,7 @@ func TestMixGainsPhysicalReverb(t *testing.T) {
 // 基準点から離れた席では、左右のサブの到着時刻が実際のように食い違う(以前は座席ごとに常に完全に揃っていた)。
 func TestSubAlignIsFixedToTheReferencePoint(t *testing.T) {
 	arena, _ := venue.Get("arena")
-	p := project.New()
+	p := baseProject()
 	base := subAlignDelays(p, arena)
 	if len(base) != 2 || base[0] <= 0 || base[0] != base[1] {
 		t.Fatalf("extra delays %v: symmetric subs should get the same positive delay", base)
@@ -119,7 +120,7 @@ func TestSubAlignIsFixedToTheReferencePoint(t *testing.T) {
 		}
 	}
 	// 基準点の位置: 客席の中央(x=0)、奥行きの半分
-	if ref := subAlignReference(arena); ref[0] != 0 || ref[1] != arena.DepthM/2 {
+	if ref := fohReference(arena); ref[0] != 0 || ref[1] != arena.DepthM/2 {
 		t.Errorf("reference %v", ref)
 	}
 	// 基準点にいるとき、左右のサブは同じ時刻に届き、横にずれた席では食い違う

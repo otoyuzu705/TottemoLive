@@ -13,7 +13,7 @@ import (
 // 全体を一度に処理する参照実装(legacy)とビット単位で同じ結果になる。
 
 func procProject(preset string, subOn bool, speakers int) project.Project {
-	p := project.New()
+	p := baseProject()
 	p.Sources = []project.Source{{ID: "x", Path: "unused.wav", Role: project.RoleMix}}
 	p.Venue = project.DefaultVenue()
 	p.Venue.Preset = preset
@@ -104,7 +104,7 @@ func TestDirectAndReverbProcChunkInvariance(t *testing.T) {
 
 func TestPAProcChunkInvariance(t *testing.T) {
 	rng := rand.New(rand.NewSource(62))
-	p := project.New()
+	p := baseProject()
 	p.PA.CompRatio = 4
 	p.PA.Drive = 0.4
 	for _, n := range []int{1, 1000, 30001} {
