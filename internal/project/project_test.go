@@ -93,7 +93,7 @@ func TestSaveLoadRoundTripAndMissingFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.PA.LowCutHz != 20 || q.PA.CompRatio != 3 {
+	if q.PA.LowCutHz != 20 || q.PA.CompRatio != 2 {
 		t.Errorf("defaults/clamp: %+v", q.PA)
 	}
 	if _, err := project.Parse([]byte(`{"version":99}`)); err == nil {
@@ -132,7 +132,7 @@ func TestPresetStore(t *testing.T) {
 	}
 	// 出荷時は範囲に丸めて読める
 	sp, err := s.Load("標準")
-	if err != nil || sp.PA.LowCutHz != 20 || sp.PA.CompRatio != 3 {
+	if err != nil || sp.PA.LowCutHz != 20 || sp.PA.CompRatio != 2 {
 		t.Fatalf("load shipped: %+v %v", sp.PA, err)
 	}
 
@@ -207,10 +207,10 @@ func TestHighShelfRange(t *testing.T) {
 	}
 }
 
-// 低域シェルフは -12〜+9 dB、40〜400 Hz に丸める。既定は 0 dB(何もしない)。
+// 低域シェルフは -12〜+9 dB、40〜400 Hz に丸める。既定は +1.5 dB @ 120 Hz。
 func TestLowShelfRange(t *testing.T) {
 	p := project.New()
-	if p.PA.LowShelfDb != 0 || p.PA.LowShelfHz != 120 {
+	if p.PA.LowShelfDb != 1.5 || p.PA.LowShelfHz != 120 {
 		t.Errorf("defaults: %v dB @ %v Hz", p.PA.LowShelfDb, p.PA.LowShelfHz)
 	}
 	for in, want := range map[float64]float64{9: 9, 12: 9, 4.5: 4.5, -12: -12, -30: -12} {
@@ -222,9 +222,9 @@ func TestLowShelfRange(t *testing.T) {
 			t.Errorf("lowShelfDb %v -> %v (Hz %v), want %v / 40", in, q.PA.LowShelfDb, q.PA.LowShelfHz, want)
 		}
 	}
-	// 旧いプロジェクト(低域シェルフの項目が無い)は既定値で補われ、音が変わらない
+	// 旧いプロジェクト(低域シェルフの項目が無い)は既定値で補われる
 	old, err := project.Parse([]byte(`{"version":1,"pa":{"lowCutHz":50}}`))
-	if err != nil || old.PA.LowShelfDb != 0 {
+	if err != nil || old.PA.LowShelfDb != 1.5 {
 		t.Errorf("old project: %+v %v", old.PA, err)
 	}
 }
