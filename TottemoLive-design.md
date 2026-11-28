@@ -112,8 +112,8 @@ type ParamSpec struct {
 | | `pa.lowCutHz` | 低域カット | 20〜200 Hz | 35 | PA |
 | | `pa.lowShelfHz` | 低域シェルフ周波数 | 40〜400 Hz | 120 | PA |
 | | `pa.lowShelfDb` | 低域シェルフ量 | -12〜+9 dB | 0 | PA |
-| | `pa.presenceHz` | プレゼンス周波数 | 1500〜6000 Hz | 3000 | PA |
-| | `pa.presenceDb` | プレゼンス量(0で通さない。従来と同じ) | -9〜+9 dB | 0 | PA |
+| | `pa.presenceHz` | プレゼンス周波数 | 1500〜6000 Hz | 2000 | PA |
+| | `pa.presenceDb` | プレゼンス量(0で通さない。既定の +4 dB は、左右2本のメインが中央の音を打ち消し合う 1〜3 kHz の谷を埋める) | -9〜+9 dB | +4 | PA |
 | | `pa.presenceQ` | プレゼンスの幅(Q)(詳細。大きいほど狭い。1で約1.4オクターブ) | 0.5〜3 | 1.0 | PA |
 | | `pa.highShelfHz` | 高域シェルフ周波数 | 2000〜12000 Hz | 6000 | PA |
 | | `pa.highShelfDb` | 高域シェルフ量(シェルフ周波数が6 kHzのとき、6 kHz で設定値の半分、10 kHz 以上でほぼ設定値) | -12〜+12 dB | -3 | PA |
@@ -125,11 +125,11 @@ type ParamSpec struct {
 | サブウーファー | `sub.enabled` | サブウーファー | off / on | on | 直接音・会場残響 |
 | | `sub.levelDb` | サブ レベル | -30〜+12 dB | +3 | 直接音・会場残響 |
 | | `sub.crossoverHz` | クロスオーバー周波数 | 50〜150 Hz | 90 | 直接音・会場残響 |
-| 空間 | `spatial.hrirSet` | HRIRの種類 | synthetic / brown-duda | synthetic | 直接音 |
+| 空間 | `spatial.hrirSet` | HRIRの種類 | synthetic / brown-duda | brown-duda | 直接音 |
 | | `spatial.headShadow` | 頭の影の強さ(1でモデルの値、`brown-duda` は0で影なし=時間差だけ。`synthetic` は0でも前後の低域通過(18 kHz×front、真後ろで 12.6 kHz)が残る。両方のHRIRに効く) | 0〜1.5 | 1.0 | 直接音 |
 | | `spatial.distanceRolloff` | 距離減衰の強さ | 0〜1.5(1で逆距離則) | 1.0 | 仮想スピーカー |
 | | `spatial.airAbsorption` | 空気吸収の強さ | 0〜2(1でISO 9613-1の物理値) | 1.0 | 仮想スピーカー(補正 `spatial.airCompensation` が有効なときは会場残響も) |
-| | `spatial.airCompensation` | 空気吸収の補正(FOH基準)(1で基準点=客席中央・奥行きの半分での損失をPAのEQで補う) | 0〜1 | 0 | 直接音・会場残響 |
+| | `spatial.airCompensation` | 空気吸収の補正(FOH基準)(1で基準点=客席中央・奥行きの半分での損失をPAのEQで補う) | 0〜1 | 1 | 直接音・会場残響 |
 | | `spatial.airCompensationMaxDb` | 空気吸収の補正の上限(詳細) | 0〜18 dB | 12 | 直接音・会場残響 |
 | | `spatial.directLevelDb` | 直接音レベル | -12〜+6 dB | 0 | ミックス |
 | 残響 | `reverb.mix` | 残響量(会場の物理的な値への補正。0.35で物理値、0で無し、1で約+9 dB) | 0〜1 | 0.35 | ミックス |
@@ -311,8 +311,8 @@ TottemoLive/
     "lowCutHz": 35,
     "lowShelfHz": 120,
     "lowShelfDb": 0,
-    "presenceHz": 3000,
-    "presenceDb": 0,
+    "presenceHz": 2000,
+    "presenceDb": 4,
     "presenceQ": 1.0,
     "highShelfHz": 6000,
     "highShelfDb": -3,
@@ -324,11 +324,11 @@ TottemoLive/
   },
   "sub": { "enabled": "on", "levelDb": 3, "crossoverHz": 90 },
   "spatial": {
-    "hrirSet": "synthetic",
+    "hrirSet": "brown-duda",
     "headShadow": 1.0,
     "distanceRolloff": 1.0,
     "airAbsorption": 1.0,
-    "airCompensation": 0,
+    "airCompensation": 1,
     "airCompensationMaxDb": 12,
     "directLevelDb": 0
   },
@@ -343,6 +343,8 @@ TottemoLive/
 音作りプリセットのファイルは、このうち`pa` `sub` `spatial` `reverb` `output`だけを同じ形で持つ。
 
 新しい版で保存したファイルを旧版で開くと、選択肢に無い `hrirSet`(`brown-duda`)は黙って `synthetic` に戻り、新しい項目(`spatial.headShadow` など)は無視されて失われる。
+
+ファイルに無い項目は既定値になる。そのため、既定値を変えると、その項目を持たない古いファイルの音も変わる。v1.3.1 の次の版で高域の既定値(`spatial.hrirSet` = `brown-duda`、`spatial.airCompensation` = 1、`pa.presenceHz` / `pa.presenceDb` = 2000 Hz / +4 dB)に変えたとき、`hrirSet` は以前から保存されているので、保存済みのプロジェクト・プリセットは `synthetic` のまま。プレゼンスと空気吸収の補正は v1.3.1 より後(PR #45)に足した項目なので、それより前に保存したプロジェクト・ユーザープリセットを開くと、新しい既定値(オン)になる。#45 以降に保存したものは、保存した値(0 = オフ)のまま。
 
 ## アプリの設定(`settings.json`)
 
@@ -370,7 +372,7 @@ TottemoLive/
 
 ## 空気吸収の補正(FOH基準)
 
-現場のPAは、FOH(客席の中央付近)で聴いて、空気で失われる高域をEQで補ってチューニングする。これを、スピーカーごとのEQ(高域の持ち上げ)として再現する。既定は無効(`spatial.airCompensation` = 0)で、そのとき音は従来と変わらない。
+現場のPAは、FOH(客席の中央付近)で聴いて、空気で失われる高域をEQで補ってチューニングする。これを、スピーカーごとのEQ(高域の持ち上げ)として再現する。既定は有効(`spatial.airCompensation` = 1)。0 にすると補正を通さず、補正を入れる前と同じ音になる。
 
 - 基準点: サブの時間合わせと同じ点(客席の中央 x=0、奥行きの半分、耳の高さ 1.2 m。`render.fohReference`)
 - スピーカー i の補正(dB、持ち上げ): `C_i(f) = min(k · a · α(f) · d_ref,i, Cmax)`。k = `spatial.airCompensation`、a = `spatial.airAbsorption`(実際の損失に合わせて補うので、吸収の倍率にも比例させる)、α = ISO 9613-1、d_ref,i = スピーカー i から基準点までの距離、Cmax = `spatial.airCompensationMaxDb`

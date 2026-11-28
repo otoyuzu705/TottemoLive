@@ -150,7 +150,7 @@ func BenchmarkPAProc(b *testing.B) {
 	requireLongTests(b)
 	src := benchSourceChunk()
 	buf := [][]float32{make([]float32, streamBlock), make([]float32, streamBlock)}
-	p := project.New()
+	p := baseProject()
 	for i := 0; i < b.N; i++ {
 		pa := newPAProc(sampleRate, 6, p.PA) // 入力を大きめにして、コンプ・歪みを実際に動かす
 		for k := 0; k < benchChunks(); k++ {

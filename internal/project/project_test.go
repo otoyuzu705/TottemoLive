@@ -49,7 +49,7 @@ func TestClamp(t *testing.T) {
 	if p.PA.LowCutHz != 200 || p.Reverb.DecayScale != 0.5 {
 		t.Errorf("clamp failed: %+v", p)
 	}
-	if p.Spatial.HrirSet != "synthetic" {
+	if p.Spatial.HrirSet != "brown-duda" { // 選択肢に無い値は既定値に戻る
 		t.Errorf("enum not reset: %q", p.Spatial.HrirSet)
 	}
 }
