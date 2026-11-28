@@ -153,7 +153,7 @@ func New() Project {
 		Version:  Version,
 		Sources:  []Source{},
 		Venue:    DefaultVenue(),
-		Listener: Listener{X: 0, Y: 25, Z: 1.2},
+		Listener: Listener{X: 0, Y: 19, Z: 1.2},
 	}
 	if err := params.SetDefaults(&p); err != nil {
 		panic(err) // 表とProjectの不一致はテストで検出される

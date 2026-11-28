@@ -83,6 +83,26 @@ python3 scripts/band_balance.py 原音.wav out.wav 別の書き出し.wav ...
 - [x] 既定値のまま聴いて、高域・ボーカルの印象を確かめた(変更前より良い)
 - [ ] 1〜3 kHz の谷をプレゼンスで埋めるのは暫定で、会場IRの初期反射で埋める案は残っている
 
+## 2026-11-29 新規プロジェクトの初期状態を、聴いて決めたプロジェクトに合わせる
+
+ユーザーがアプリで追い込んだプロジェクト(アリーナ、DECO*27「テレパシ」)の値を、新規プロジェクトの初期状態にした(音源は除く)。会場プリセット「アリーナ」の残響と、同梱の音作りプリセット「標準」も同じ値にした。
+
+| 設定 | 変更前 | 変更後 |
+|---|---|---|
+| 座席(リスナーの y) | 25 m | 19 m |
+| `pa.lowShelfDb` | 0 dB | +1.5 dB |
+| `pa.highShelfHz` / `pa.highShelfDb` | 6000 Hz / −3 dB | 8000 Hz / +1.5 dB |
+| `pa.compRatio` | 3 | 2 |
+| `spatial.distanceRolloff` | 1.0 | 0.55 |
+| `spatial.directLevelDb` | 0 dB | +1.5 dB |
+| `reverb.mix` | 0.35 | 0.31 |
+| `reverb.preDelayMs` | 40 ms | 25 ms |
+| `reverb.highDampHz` | 8000 Hz | 9700 Hz |
+| `reverb.buildUpMs` / `reverb.lowBuildUpMs` | 0 / 0 ms | 20 / 25 ms |
+
+- 方向としては、直接音を強め(距離減衰を弱く・直接音 +1.5 dB・座席を近く)、残響を少し控えめにし、高域をシェルフで持ち上げ、コンプを軽くした
+- 先行プレビューのラウドネスの推定の誤差が、直接音が増えたぶん少し大きくなった(長い曲のテストで最大 0.93 → 1.15 dB)。曲全体の処理が終わるまでの仮の音量なので、テストの上限を 1.5 dB にした
+
 ## 関連: Linux版でプレビューのシーク時に固まる問題(2026-11-05)
 
 Ubuntu 22.04(WebKitGTK 2.50 + GStreamer 1.20)で、プレビューの再生位置を変えると画面が固まる問題を直した(PR #47、`fix/linux-audio-seek-freeze` → `dev`。2026-11-28 にマージし、`feature/bass-clarity` にも取り込んだ)。

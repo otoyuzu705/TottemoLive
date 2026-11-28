@@ -56,7 +56,7 @@ var presets = []Preset{
 	{ID: "arena", Name: "アリーナ", WidthM: 80, DepthM: 70,
 		Speakers: speakers(12, 8),
 		Subs:     subs(7),
-		Reverb:   reverb(40, 8000, 1.3, 3, 0.6),
+		Reverb:   arenaReverb(),
 		RT60Sec:  2.8,
 		VolumeM3: 140000, Q: 10},
 	{ID: "outdoor", Name: "野外フェス", WidthM: 100, DepthM: 120,
@@ -99,6 +99,15 @@ func reverb(preDelayMs, highDampHz, lowDecayScale, lowLevelDb, highDecayScale fl
 		LowCoherence: 1, LowDecayScale: lowDecayScale, LowLevelDb: lowLevelDb, LowCrossoverHz: 250,
 		HighDecayScale: highDecayScale, HighDecayHz: 4000,
 	}
+}
+
+// arenaReverb はアリーナの残響。新規プロジェクトの既定の会場なので、聴いて決めた値(残響量を基準値より少し控えめに、
+// プリディレイを短く、高域ダンプを高く、立ち上がりを付ける)にしている。新規プロジェクトの残響(params の表の既定値)と一致させる。
+func arenaReverb() project.Reverb {
+	r := reverb(25, 9700, 1.3, 3, 0.6)
+	r.Mix = 0.31
+	r.BuildUpMs, r.LowBuildUpMs = 20, 25
+	return r
 }
 
 func speakers(x, z float64) []project.Speaker {

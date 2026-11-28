@@ -61,7 +61,8 @@ func TestMixDelaysReverb(t *testing.T) {
 // 残響はリスナーの位置に依らず、直接音は距離で変わる。reverb.mix は基準値のとき物理値、0で無し、1で約+9 dB。
 func TestMixGainsPhysicalReverb(t *testing.T) {
 	arena, _ := venue.Get("arena")
-	p := baseProject() // アリーナ、メイン2本、mix は基準値
+	p := baseProject() // アリーナ、メイン2本
+	p.Reverb.Mix, p.Spatial.DistanceRolloff = venue.NominalMix, 1 // 物理値の基準(既定値は聴いて決めた値なので、ここでは基準にそろえる)
 	g := mixGainsFor(p, arena)
 	dc := venue.CriticalDistanceM(arena, p.Reverb.DecayScale)
 	directAtDc := math.Sqrt(float64(len(p.Venue.Speakers))) * spatial.Gain(dc, p.Spatial.DistanceRolloff)

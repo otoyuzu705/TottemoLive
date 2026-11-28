@@ -202,6 +202,7 @@ func TestBuildIRLowLevel(t *testing.T) {
 	pr, _ := Get("arena")
 	base := pr.Reverb
 	base.LowLevelDb = 0
+	base.BuildUpMs, base.LowBuildUpMs = 0, 0 // 立ち上がりは頭を削るので、正規化の検査では切る(TestBuildIRBuildUp)
 	boost := base
 	boost.LowLevelDb = 6
 	a, b := BuildIR(pr, base, 48000), BuildIR(pr, boost, 48000)
@@ -288,6 +289,7 @@ func TestMaxDistanceCoversTheRoom(t *testing.T) {
 // 高域ダンプ・残響の長さ・低域の長さを変えても、残響の中域のレベルは変わらない。ダンプは高域だけを変える。
 func TestBuildIRNormalizesMidBand(t *testing.T) {
 	pr, _ := Get("arena")
+	pr.Reverb.BuildUpMs, pr.Reverb.LowBuildUpMs = 0, 0 // 立ち上がりは頭を削るので、正規化の検査では切る(TestBuildIRBuildUp)
 	base := BuildIR(pr, pr.Reverb, 48000)
 	mid0 := midBandEnergy(base, 48000)
 	hi0 := bandEnergyDb(base[0], 8000)
@@ -338,9 +340,10 @@ func TestCriticalDistance(t *testing.T) {
 	if CriticalDistanceM(out, 1) <= CriticalDistanceM(arena, 1)*2 {
 		t.Error("an open-air venue should have a much larger critical distance")
 	}
-	// 会場プリセットの残響量の既定値はすべて基準値(会場の違いは臨界距離で表す)
+	// 会場プリセットの残響量の既定値は基準値(会場の違いは臨界距離で表す)。アリーナだけは、新規プロジェクトの
+	// 既定の会場として聴いて決めた値(arenaReverb)
 	for _, pr := range List() {
-		if pr.Reverb.Mix != NominalMix {
+		if pr.ID != "arena" && pr.Reverb.Mix != NominalMix {
 			t.Errorf("%s: mix %v, want the nominal %v", pr.ID, pr.Reverb.Mix, NominalMix)
 		}
 	}

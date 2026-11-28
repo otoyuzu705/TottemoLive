@@ -1,25 +1,25 @@
 {
   "pa": {
     "lowCutHz": 35,
-    "highShelfHz": 6000,
-    "highShelfDb": -3,
+    "highShelfHz": 8000,
+    "highShelfDb": 1.5,
     "compThresholdDb": -18,
-    "compRatio": 3,
+    "compRatio": 2,
     "compAttackMs": 10,
     "compReleaseMs": 150,
     "drive": 0.2
   },
   "spatial": {
     "hrirSet": "brown-duda",
-    "distanceRolloff": 1,
+    "distanceRolloff": 0.55,
     "airAbsorption": 1,
-    "directLevelDb": 0
+    "directLevelDb": 1.5
   },
   "reverb": {
-    "mix": 0.35,
-    "preDelayMs": 40,
+    "mix": 0.31,
+    "preDelayMs": 25,
     "decayScale": 1,
-    "highDampHz": 8000
+    "highDampHz": 9700
   },
   "output": {
     "sampleRate": 48000,
