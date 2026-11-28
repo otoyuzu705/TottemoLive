@@ -149,7 +149,7 @@ func TestPrefetchMissingSource(t *testing.T) {
 		t.Errorf("goroutines %d -> %d", base, n)
 	}
 	// 実ファイル(存在しない)
-	q := project.New()
+	q := baseProject()
 	q.Sources = []project.Source{{ID: "x", Path: t.TempDir() + "/nonexistent.wav", Role: project.RoleMix}}
 	q.Venue = project.DefaultVenue()
 	q.Venue.Preset = "livehouse"

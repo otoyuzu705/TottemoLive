@@ -33,7 +33,7 @@ func makeSource(t *testing.T, dir string) string {
 }
 
 func testProject(src string) project.Project {
-	p := project.New()
+	p := baseProject()
 	p.Sources = []project.Source{{ID: "s", Path: src, Role: project.RoleMix}}
 	p.Venue = project.DefaultVenue()
 	return p
@@ -82,6 +82,36 @@ func TestRenderEndToEnd(t *testing.T) {
 	}
 	if diff == 0 {
 		t.Error("L and R identical")
+	}
+}
+
+// 既定値のまま(プレゼンス・空気吸収の補正・Brown–Duda がオン)でも、最後まで書き出せて、
+// ラウドネスが目標、ピークが上限以下になる。他のテストは baseProject(これらをオフ)を使うので、ここで既定値を通す。
+func TestDefaultProjectRenders(t *testing.T) {
+	p := project.New()
+	if p.PA.PresenceDb == 0 || p.Spatial.AirCompensation == 0 || p.Spatial.HrirSet != "brown-duda" {
+		t.Fatalf("defaults changed: presence %.1f dB, airCompensation %.2f, hrirSet %q",
+			p.PA.PresenceDb, p.Spatial.AirCompensation, p.Spatial.HrirSet)
+	}
+	p.Sources = []project.Source{{ID: "s", Path: makeSource(t, t.TempDir()), Role: project.RoleMix}}
+	res, err := Render(context.Background(), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(res.LUFS-p.Output.TargetLufs) > 1 {
+		t.Errorf("LUFS %.2f, target %.1f", res.LUFS, p.Output.TargetLufs)
+	}
+	peak := 0.0
+	for _, ch := range res.Audio {
+		for _, v := range ch {
+			if math.IsNaN(float64(v)) {
+				t.Fatal("NaN in output")
+			}
+			peak = math.Max(peak, math.Abs(float64(v)))
+		}
+	}
+	if db := 20 * math.Log10(peak); db > p.Output.CeilingDbTp+0.01 {
+		t.Errorf("peak %.2f dBFS above ceiling %.1f", db, p.Output.CeilingDbTp)
 	}
 }
 
@@ -159,7 +189,7 @@ func TestCancel(t *testing.T) {
 }
 
 func TestErrors(t *testing.T) {
-	p := project.New()
+	p := baseProject()
 	if _, err := Render(context.Background(), p, nil); err == nil {
 		t.Error("no sources should fail")
 	}

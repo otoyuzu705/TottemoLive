@@ -10,7 +10,7 @@
     "drive": 0.45
   },
   "spatial": {
-    "hrirSet": "synthetic",
+    "hrirSet": "brown-duda",
     "distanceRolloff": 1,
     "airAbsorption": 1,
     "directLevelDb": 0

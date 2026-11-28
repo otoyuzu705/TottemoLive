@@ -45,7 +45,7 @@ func makeTwoSources(t *testing.T) (stereo, mono string) {
 func twoSourceProject(t *testing.T) project.Project {
 	t.Helper()
 	a, b := makeTwoSources(t)
-	p := project.New()
+	p := baseProject()
 	p.Sources = []project.Source{
 		{ID: "a", Path: a, Role: project.RoleMix, GainDb: -2},
 		{ID: "b", Path: b, Role: project.RoleMix, GainDb: 1.5},
@@ -94,7 +94,7 @@ func synthOpener(ctx context.Context, path string, sr int, progress func(float64
 
 // synthProject は、長さ sec 秒の合成音源1本のプロジェクト(会場は livehouse)。
 func synthProject(sec int) project.Project {
-	p := project.New()
+	p := baseProject()
 	p.Sources = []project.Source{{ID: "s", Path: "synth:" + strconv.Itoa(sec), Role: project.RoleMix}}
 	p.Venue = project.DefaultVenue()
 	p.Venue.Preset = "livehouse"
@@ -113,4 +113,16 @@ func newTestEngine(t testing.TB) *Engine {
 	e := NewEngine()
 	t.Cleanup(func() { e.Close() })
 	return e
+}
+
+// baseProject は、既定値のプロジェクトから、既定でオンにしている音色の補正(プレゼンス・空気吸収の補正・
+// Brown–Duda のHRIR)を切ったもの。旧実装の写し(legacy_test.go など)との一致や、段のキャッシュの無効化の表は、
+// これらが無い状態を前提にしている。各機能そのものは専用のテスト(pa_presence_test.go・air_comp_test.go・
+// spatial の brownduda_test.go)で確かめ、既定値のままの書き出しは TestDefaultProjectRenders で確かめる。
+func baseProject() project.Project {
+	p := project.New()
+	p.PA.PresenceDb = 0
+	p.Spatial.AirCompensation = 0
+	p.Spatial.HrirSet = "synthetic"
+	return p
 }

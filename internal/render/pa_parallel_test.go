@@ -26,7 +26,7 @@ func cloneStereo(b [][]float32) [][]float32 {
 // ビット単位で一致する(並列度・チャンクの分け方・しきい値をまたぐ長さで)。
 func TestPAProcParallelMatchesLegacy(t *testing.T) {
 	rng := rand.New(rand.NewSource(51))
-	pa := project.New().PA
+	pa := baseProject().PA
 	for _, n := range []int{1, 4095, 4096, 4097, 70000, 150001} {
 		in := randStereo(rng, n, 0.9)
 		want := cloneStereo(in)

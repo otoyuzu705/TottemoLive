@@ -31,9 +31,9 @@ func refApplyPAPresence(buf [][]float32, sr int, gainDb float64, pa project.PA) 
 // 量 0 のときは周波数・Q を変えても従来のPA(legacyApplyPA)と一致する。
 func TestPAPresence(t *testing.T) {
 	rng := rand.New(rand.NewSource(71))
-	pa := project.New().PA
+	pa := baseProject().PA
 	pa.PresenceDb, pa.PresenceHz, pa.PresenceQ = 4, 3500, 1.5
-	zero := project.New().PA
+	zero := baseProject().PA
 	zero.PresenceHz, zero.PresenceQ = 5000, 2.5
 	for _, n := range []int{1, 1000, 30001} {
 		src := randStereo(rng, n, 0.8)
