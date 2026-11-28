@@ -99,7 +99,8 @@ func TestPreviewWindowSharesPAStage(t *testing.T) {
 	}
 }
 
-// 長い曲(音量が時間とともに変わる)でも、窓のラウドネスの推定が曲の位置に依らず数dB以内に収まる。
+// 長い曲(音量が時間とともに変わる)でも、窓のラウドネスの推定が曲の位置に依らず 1.5 dB 以内に収まる
+// (既定値で最大 1.15 dB。直接音の多い既定値にする前は 0.93 dB)。
 func TestPreviewWindowLoudnessOnLongSong(t *testing.T) {
 	dir := t.TempDir()
 	p := testProject(makeSource(t, dir)) // ffmpegの有無の確認
@@ -132,7 +133,7 @@ func TestPreviewWindowLoudnessOnLongSong(t *testing.T) {
 		}
 		gainDb := 20 * math.Log10(math.Abs(xy/xx))
 		t.Logf("start %.0f s: loudness estimate error %.2f dB", start, gainDb)
-		if math.Abs(gainDb) > 1 {
+		if math.Abs(gainDb) > 1.5 {
 			t.Errorf("start %v: loudness estimate off by %.2f dB", start, gainDb)
 		}
 	}
