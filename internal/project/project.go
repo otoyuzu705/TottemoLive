@@ -20,6 +20,20 @@ const (
 	RoleVocal   = "vocal"
 	RoleBacking = "backing"
 	RoleMix     = "mix"
+
+	SubModelClassic  = "classic"
+	SubModelPhysical = "physical"
+
+	SubAlignFOH    = "foh"
+	SubAlignManual = "manual"
+
+	SubPolarityNormal   = "normal"
+	SubPolarityInverted = "inverted"
+
+	SubDelayMinMs = 0.0
+	SubDelayMaxMs = 50.0
+	SubGainMinDb  = -24.0
+	SubGainMaxDb  = 12.0
 )
 
 type Source struct {
@@ -30,12 +44,15 @@ type Source struct {
 }
 
 type Speaker struct {
-	ID         string  `json:"id"`
-	X          float64 `json:"x"`
-	Y          float64 `json:"y"`
-	Z          float64 `json:"z"`
-	AimYawDeg  float64 `json:"aimYawDeg,omitempty"`  // 水平の向き(度)。0 = 客席側(+y)、正で右回り
-	AimTiltDeg float64 `json:"aimTiltDeg,omitempty"` // 上下の傾き(度)。0 = 水平、負で下向き、正で上向き
+	ID          string  `json:"id"`
+	X           float64 `json:"x"`
+	Y           float64 `json:"y"`
+	Z           float64 `json:"z"`
+	AimYawDeg   float64 `json:"aimYawDeg,omitempty"`   // 水平の向き(度)。0 = 客席側(+y)、正で右回り
+	AimTiltDeg  float64 `json:"aimTiltDeg,omitempty"`  // 上下の傾き(度)。0 = 水平、負で下向き、正で上向き
+	SubDelayMs  float64 `json:"subDelayMs,omitempty"`  // サブ専用(physical時のみ): 追加遅延(ms, 0..50)
+	SubPolarity string  `json:"subPolarity,omitempty"` // サブ専用(physical時のみ): "normal" / "inverted"(空="normal")
+	SubGainDb   float64 `json:"subGainDb,omitempty"`   // サブ専用(physical時のみ): 個別ゲイン(dB, -24..12)
 }
 
 // Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)の位置。
@@ -75,10 +92,15 @@ type PA struct {
 // Sub はサブウーファー経路の設定。Enabled は "off" / "on"。
 // 有効なとき、PA出力を CrossoverHz で分け、低域はサブへ、中高域はメインへ送る。
 // LevelDb 0 で、中央に定位した低音について、サブ合計の低域がメインの低域と同じ大きさ。
+// Model が "physical" のとき、各台設定(subDelayMs / subPolarity / subGainDb)・一次反射・低域軸モードが有効になる。
 type Sub struct {
-	Enabled     string  `json:"enabled"`
-	LevelDb     float64 `json:"levelDb"`
-	CrossoverHz float64 `json:"crossoverHz"`
+	Enabled       string  `json:"enabled"`
+	LevelDb       float64 `json:"levelDb"`
+	CrossoverHz   float64 `json:"crossoverHz"`
+	Model         string  `json:"model"`         // "classic" / "physical"
+	ReflectionMix float64 `json:"reflectionMix"` // 0..1
+	ModeMix       float64 `json:"modeMix"`       // 0..1
+	Alignment     string  `json:"alignment"`     // "foh" / "manual"
 }
 
 type Spatial struct {
@@ -180,8 +202,33 @@ func New() Project {
 // Normalize は全パラメーターを範囲に丸め、出力形式を固定値にそろえる。
 func (p *Project) Normalize() {
 	_ = params.Clamp(p)
+	normalizeSubSpeakers(p.Venue.Subs)
+	normalizeSubSpeakers(p.Venue.Speakers)
 	p.Output.SampleRate = OutputSampleRate
 	p.Output.BitDepth = OutputBitDepth
+}
+
+func normalizeSubSpeakers(list []Speaker) {
+	for i := range list {
+		s := &list[i]
+		if s.SubDelayMs != s.SubDelayMs || s.SubDelayMs < SubDelayMinMs {
+			s.SubDelayMs = SubDelayMinMs
+		} else if s.SubDelayMs > SubDelayMaxMs {
+			s.SubDelayMs = SubDelayMaxMs
+		}
+		if s.SubGainDb != s.SubGainDb {
+			s.SubGainDb = 0
+		} else if s.SubGainDb < SubGainMinDb {
+			s.SubGainDb = SubGainMinDb
+		} else if s.SubGainDb > SubGainMaxDb {
+			s.SubGainDb = SubGainMaxDb
+		}
+		switch s.SubPolarity {
+		case "", SubPolarityNormal, SubPolarityInverted:
+		default:
+			s.SubPolarity = SubPolarityNormal
+		}
+	}
 }
 
 // Clone はスライスも含めて複製する。
@@ -196,6 +243,7 @@ func (p Project) Clone() Project {
 type rawPhase12 struct {
 	Venue *struct {
 		Speakers json.RawMessage `json:"speakers"`
+		Subs     json.RawMessage `json:"subs"`
 	} `json:"venue"`
 	Spatial *struct {
 		PaDirectivity json.RawMessage `json:"paDirectivity"`
@@ -244,6 +292,9 @@ func Parse(data []byte) (Project, error) {
 	if raw.Venue != nil && len(raw.Venue.Speakers) > 0 {
 		// DefaultVenue のスピーカー(新規 aim 値を含む)が json.Unmarshal のスライス再利用で残らないようにする。
 		p.Venue.Speakers = nil
+	}
+	if raw.Venue != nil && len(raw.Venue.Subs) > 0 {
+		p.Venue.Subs = nil
 	}
 	if raw.isLegacyWithoutPhase12() {
 		p.Spatial.PaDirectivity = "omni"

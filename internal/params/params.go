@@ -66,6 +66,12 @@ var specs = []ParamSpec{
 		Options: []string{"off", "on"}, Default: 1, Scale: "linear"},
 	f("sub.levelDb", "サブ レベル", "sub", "dB", -30, 12, 0.5, 3),
 	logScale(f("sub.crossoverHz", "クロスオーバー周波数", "sub", "Hz", 50, 150, 1, 90)),
+	{Path: "sub.model", Label: "サブ音響モデル", Group: "sub", Kind: KindEnum,
+		Options: []string{"classic", "physical"}, Default: 0, Scale: "linear"},
+	f("sub.reflectionMix", "サブ反射量", "sub", "", 0, 1, 0.05, 0.35),
+	f("sub.modeMix", "低域モード量", "sub", "", 0, 1, 0.05, 0.2),
+	{Path: "sub.alignment", Label: "サブ時間合わせ", Group: "sub", Kind: KindEnum,
+		Options: []string{"foh", "manual"}, Default: 0, Scale: "linear"},
 
 	{Path: "spatial.hrirSet", Label: "HRIRの種類", Group: "spatial", Kind: KindEnum,
 		Options: []string{"synthetic", "brown-duda", "kemar"}, Default: 1, Scale: "linear"},
