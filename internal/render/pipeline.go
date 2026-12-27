@@ -307,6 +307,9 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	if useEarly {
 		tailLen = max(tailLen, earlyMaxTail(pp))
 	}
+	if subPhysicalActive(p) {
+		tailLen = max(tailLen, subPhysicalTail(pp))
+	}
 
 	// 曲の長さは、キャッシュに当たった段のメタから分かる。無ければ、バスを最後まで読んで分かる
 	songLen, known := 0, false

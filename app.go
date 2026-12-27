@@ -358,6 +358,13 @@ func (a *App) ApplyVenue(p project.Project, presetID string) (project.Project, e
 	return venue.Apply(p, presetID)
 }
 
+// SubHeatmap は会場の水平面(x=-幅/2..幅/2, y=0..奥行, z=listener.z)におけるサブの相対音圧分布(dB、行優先)を返す。
+// 基準は距離10m・単体・利得0dB(サブ全体LevelDb・クロスオーバー共通LP除外)、出力は-60..+24dB、周波数は20..150Hz。
+// 音源・ffmpeg不要で、サブ無効時・サブ0台時は全面 -60dB を返す。
+func (a *App) SubHeatmap(p project.Project, hz float64, cols int, rows int) ([]float64, error) {
+	return venue.SubHeatmap(p, hz, cols, rows)
+}
+
 func (a *App) ListSoundPresets() ([]project.SoundPresetInfo, error) {
 	list, err := a.presets.List()
 	if list == nil {
