@@ -81,12 +81,30 @@
 
   function applyPreset(id: SubPresetId) {
     if (!app.proj) return
-    const result = buildSubPreset(id, widthM, depthM)
+    const result =
+      id === 'cardioid'
+        ? buildSubPreset(id, widthM, depthM, {
+            mains: app.proj.venue.speakers,
+            crossoverHz: app.proj.sub.crossoverHz,
+            distanceRolloff: app.proj.spatial.distanceRolloff,
+            sampleRate: app.proj.output.sampleRate,
+          })
+        : buildSubPreset(id, widthM, depthM)
     app.proj.venue.subs = result.subs.map(toProjectSpeaker)
     if (id === 'cardioid') {
       app.proj.sub.model = 'physical'
       app.proj.sub.alignment = 'manual'
-      notice = `カーディオイド配置を適用しました（後列は極性反転・遅延 ${result.rearDelayMs?.toFixed(2) ?? '0.00'} ms・物理モデル / 手動モード）`
+      const commonMs = (result.commonDelayMs ?? 0).toFixed(2)
+      const diffMs = (result.rearDelayMs ?? 0).toFixed(2)
+      const note =
+        result.guarded === 'cancelled'
+          ? '［相殺］'
+          : result.guarded === 'no-mains'
+            ? '［メインなし］'
+            : result.capped
+              ? '［50ms上限］'
+              : ''
+      notice = `カーディオイド配置を適用しました（共通遅延 ${commonMs} ms${note}・前後差 ${diffMs} ms・後列反転・手動）`
     } else {
       app.proj.sub.alignment = result.alignment
       const label = SUB_PRESET_LABELS.find((p) => p.id === id)?.label ?? id
