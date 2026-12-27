@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from './store.svelte'
   import { clamp } from './format'
+  import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView'
   import type { project } from '../../wailsjs/go/models'
 
   // 上から見た会場 + 下部に側面図(高さ・仰角・PA仰俯角)。
@@ -46,9 +47,11 @@
     | { kind: 'sub'; index: number }
     | { kind: 'yaw' }
     | { kind: 'sideListener' }
-    | { kind: 'sideSpeaker'; index: number }
+    | { kind: 'sideSpeaker'; indices: number[] }
   let drag = $state<Target | null>(null)
   let tip = $state('')
+  const sideCeil = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40)
+  const sideSpeakerGroups = $derived(app.proj ? groupSideSpeakers(app.proj.venue.speakers) : [])
 
   function toWorld(el: SVGSVGElement, e: PointerEvent): { x: number; y: number } {
     const pt = el.createSVGPoint()
@@ -98,13 +101,15 @@
     if (!drag || !app.proj || !sideSvg) return
     const { x, y } = toWorld(sideSvg, e)
     const z = -y
-    const ceil = app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40
     if (drag.kind === 'sideListener') {
-      app.proj.listener.z = Number(clamp(snap(z, Z_SNAP), 0.4, ceil).toFixed(1))
+      app.proj.listener.z = Number(clamp(snap(z, Z_SNAP), 0.4, sideCeil).toFixed(1))
       if (preset) app.proj.listener.y = clamp(snap(x), 0, preset.depthM)
     } else if (drag.kind === 'sideSpeaker') {
-      const s = app.proj.venue.speakers[drag.index]
-      s.z = Number(clamp(snap(z, SNAP), 0.5, ceil).toFixed(1))
+      const nextZ = Number(clamp(snap(z, SNAP), 0.5, sideCeil).toFixed(1))
+      for (const idx of drag.indices) {
+        const s = app.proj.venue.speakers[idx]
+        if (s) s.z = nextZ
+      }
     }
   }
 
@@ -114,6 +119,26 @@
 
   function key(e: KeyboardEvent, target: Target) {
     if (!app.proj) return
+    if (target.kind === 'sideSpeaker') {
+      const first = app.proj.venue.speakers[target.indices[0]]
+      if (!first) return
+      const nextZ = stepSideSpeakerZ(first.z, e.key, e.shiftKey, sideCeil, SNAP)
+      if (nextZ === null) return
+      e.preventDefault()
+      for (const idx of target.indices) {
+        const s = app.proj.venue.speakers[idx]
+        if (s) s.z = nextZ
+      }
+      return
+    }
+    if (target.kind === 'sideListener') {
+      const next = stepSideListener(app.proj.listener.y, app.proj.listener.z, e.key, e.shiftKey, preset?.depthM ?? 70, sideCeil, SNAP, Z_SNAP)
+      if (!next) return
+      e.preventDefault()
+      app.proj.listener.y = next.y
+      app.proj.listener.z = next.z
+      return
+    }
     const d = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, number[]>)[e.key]
     if (!d) return
     e.preventDefault()
@@ -323,23 +348,35 @@
           {/if}
 
           <!-- PA 垂直指向性コーン + 直達視線 -->
-          {#each app.proj.venue.speakers as s, i (s.id)}
+          {#each app.proj.venue.speakers as s (s.id)}
             {#if app.proj.spatial.paDirectivity !== 'omni'}
               <path d={sideConePath(s, preset.depthM * 0.85, effectiveVertBeamDeg())} class="side-cone" />
             {/if}
             <line x1={s.y} y1={-s.z} x2={app.proj.listener.y} y2={-app.proj.listener.z} class="sight" stroke-width={sideUnit * 0.14} stroke-dasharray={`${sideUnit * 0.5} ${sideUnit * 0.5}`} />
+          {/each}
+
+          <!-- PA つまみ(奥行きと高さが重なる左右はまとめて動かす) -->
+          {#each sideSpeakerGroups as g (g.key)}
+            {@const single = g.speakers.length === 1 ? g.speakers[0] : null}
             <g
               class="speaker"
               role="slider"
               tabindex="0"
-              aria-label={`スピーカー ${s.id} の高さ`}
-              aria-valuenow={s.z}
-              onpointerdown={(e) => start(e, { kind: 'sideSpeaker', index: i })}
-              onpointerenter={() => (tip = `${s.id} 高さ ${s.z.toFixed(1)} m / 仰俯角 ${(s.aimTiltDeg ?? 0)}° / 仰角 ${elFromListener(s).toFixed(1)}°`)}
+              aria-label={`スピーカー ${g.names} の高さ`}
+              aria-valuenow={g.z}
+              aria-valuemin="0.5"
+              aria-valuemax={sideCeil}
+              aria-valuetext={`${g.z.toFixed(1)} m`}
+              onpointerdown={(e) => start(e, { kind: 'sideSpeaker', indices: g.indices })}
+              onkeydown={(e) => key(e, { kind: 'sideSpeaker', indices: g.indices })}
+              onpointerenter={() =>
+                (tip = single
+                  ? `${single.id} 高さ ${single.z.toFixed(1)} m / 仰俯角 ${(single.aimTiltDeg ?? 0)}° / 仰角 ${elFromListener(single).toFixed(1)}°`
+                  : `${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`)}
               onpointerleave={() => (tip = '')}
             >
-              <circle cx={s.y} cy={-s.z} r={sideUnit * 1.1} class="side-spk" />
-              <text x={s.y} y={-s.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.4}>{s.id} {s.z.toFixed(1)}m</text>
+              <circle cx={g.y} cy={-g.z} r={sideUnit * 1.1} class="side-spk" />
+              <text x={g.y} y={-g.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.4}>{g.label}</text>
             </g>
           {/each}
 
@@ -350,7 +387,11 @@
             tabindex="0"
             aria-label="リスナー耳の高さ"
             aria-valuenow={app.proj.listener.z}
+            aria-valuemin="0.4"
+            aria-valuemax={sideCeil}
+            aria-valuetext={`y ${app.proj.listener.y.toFixed(1)} m, z ${app.proj.listener.z.toFixed(1)} m`}
             onpointerdown={(e) => start(e, { kind: 'sideListener' })}
+            onkeydown={(e) => key(e, { kind: 'sideListener' })}
             onpointerenter={() => (tip = `耳の高さ ${app.proj!.listener.z.toFixed(1)} m (y ${app.proj!.listener.y.toFixed(1)} m)`)}
             onpointerleave={() => (tip = '')}
           >
@@ -396,6 +437,6 @@
   .aim { stroke: var(--warn); opacity: 0.5; pointer-events: none; }
   .yaw { fill: var(--bg); stroke: var(--warn); stroke-width: 0.3; cursor: grab; }
   .active, .active rect { cursor: grabbing; }
-  .speaker:focus-visible rect, .sub:focus-visible rect, .yaw:focus-visible, .spk-handle:focus-visible, .listener:focus-visible .hit { stroke: var(--text); stroke-width: 0.4; outline: none; }
+  .speaker:focus-visible rect, .speaker:focus-visible circle, .sub:focus-visible rect, .yaw:focus-visible, .spk-handle:focus-visible, .listener:focus-visible .hit, .listener:focus-visible circle { stroke: var(--text); stroke-width: 0.4; outline: none; }
   .listener:focus-visible .hit { fill: #ffffff22; }
 </style>

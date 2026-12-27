@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"tottemolive/assets"
 	"tottemolive/internal/project"
 	"tottemolive/internal/spatial"
 	"tottemolive/internal/venue"
@@ -13,7 +14,10 @@ import (
 // Phase 1 / Phase 2 の全パラメーターが、正しいキャッシュ段だけを再計算させること。
 func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	dir := t.TempDir()
-	base := project.New() // Phase1/2 既定値(earlyMix=0.5, audienceDensity=0.8, line-array)
+	base := project.New()
+	if base.Spatial.PaDirectivity != spatial.DirectivityOmni {
+		t.Fatalf("default paDirectivity = %q, want %q", base.Spatial.PaDirectivity, spatial.DirectivityOmni)
+	}
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
 	base.Venue = project.DefaultVenue()
 	base.Venue.Preset = "livehouse"
@@ -21,6 +25,14 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	base.Venue.Speakers = live.Speakers
 	base.Venue.Subs = live.Subs
 	base.Reverb = live.Reverb
+
+	// 既定(omni)から指向性有効への切り替えで direct / early が再計算される
+	runInvalidationCases(t, base, []invalidationCase{
+		{"spatial.paDirectivity omni->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early"}},
+	})
+
+	// 指向性・アレイ設定の各項目を検査するため line-array を基準にする
+	base.Spatial.PaDirectivity = spatial.DirectivityLineArray
 
 	runInvalidationCases(t, base, []invalidationCase{
 		{"reverb.earlyMix (independent)", func(p *project.Project) { p.Reverb.EarlyMix = 0.9 }, nil},
@@ -208,5 +220,120 @@ func TestOldProjectWithoutPhase12Fields(t *testing.T) {
 	p.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
 	if _, err := Render(context.Background(), p, nil); err != nil {
 		t.Fatalf("render old project: %v", err)
+	}
+}
+
+// 会場を選んでから同梱プリセット「標準」を適用しても、部屋属性・臨界距離・野外の反射数が維持されること。
+func TestApplyStandardPresetKeepsVenueRoom(t *testing.T) {
+	store := &project.PresetStore{UserDir: t.TempDir(), Shipped: assets.ShippedPresets()}
+	std, err := store.Load("標準")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"club", "outdoor"} {
+		pr, ok := venue.Get(id)
+		if !ok {
+			t.Fatalf("venue %q not found", id)
+		}
+		before, err := venue.Apply(project.New(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before.Listener = project.Listener{X: 0, Y: pr.DepthM / 2, Z: 1.2}
+		after := before.ApplySoundPreset(std)
+
+		if after.Reverb.CeilingHeightM != before.Reverb.CeilingHeightM ||
+			after.Reverb.WallMaterial != before.Reverb.WallMaterial ||
+			after.Reverb.AudienceDensity != before.Reverb.AudienceDensity {
+			t.Errorf("%s + 標準: room changed %+v -> %+v", id, before.Reverb, after.Reverb)
+		}
+		dcBefore := venue.CriticalDistanceFor(pr, before.Reverb)
+		dcAfter := venue.CriticalDistanceFor(pr, after.Reverb)
+		if math.Abs(dcBefore-dcAfter) > 1e-9 {
+			t.Errorf("%s + 標準: critical distance changed %.3f -> %.3f", id, dcBefore, dcAfter)
+		}
+		imgsBefore := venue.EnumerateImageSources(pr, before.Reverb, before.Listener, before.Venue.Speakers[0], venue.EarlyOptions{})
+		imgsAfter := venue.EnumerateImageSources(pr, after.Reverb, after.Listener, after.Venue.Speakers[0], venue.EarlyOptions{})
+		if len(imgsBefore) != len(imgsAfter) {
+			t.Errorf("%s + 標準: reflection count changed %d -> %d", id, len(imgsBefore), len(imgsAfter))
+		}
+		if id == "outdoor" && len(imgsAfter) != 1 {
+			t.Errorf("outdoor + 標準: expected 1 ground reflection, got %d", len(imgsAfter))
+		}
+	}
+}
+
+// 会場別に、中央・奥行きの半分の席(サブOFF、既定 distanceRolloff=0.55)での直接音に対する後期残響比を計測する。
+// 広帯域の左右無相関ホワイトノイズで、既定(omni)では全会場で後期残響が直接音を上回らないこと(late/direct < 0 dB)を確認する。
+func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
+	energy := func(buf [][]float32) float64 {
+		var sum float64
+		for _, ch := range buf {
+			for _, v := range ch {
+				sum += float64(v) * float64(v)
+			}
+		}
+		return sum
+	}
+	makeUncorrNoise := func(seed uint64) [][]float32 {
+		out := [][]float32{make([]float32, sampleRate), make([]float32, sampleRate)}
+		x := seed
+		next := func() float32 {
+			x = x*6364136223846793005 + 1442695040888963407
+			return float32(int32(x>>32)) / float32(1<<31) * 0.25
+		}
+		for i := range out[0] {
+			out[0][i] = next()
+			out[1][i] = next()
+		}
+		return out
+	}
+
+	in := makeUncorrNoise(1)
+	for _, id := range []string{"club", "livehouse", "hall", "arena", "outdoor", "dome"} {
+		pr, _ := venue.Get(id)
+		ratios := map[string]float64{}
+		var dc, d0 float64
+		for _, dir := range []string{spatial.DirectivityOmni, spatial.DirectivityHorn, spatial.DirectivityLineArray} {
+			p := project.New()
+			p, err := venue.Apply(p, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Sources = []project.Source{{ID: "s", Path: "synth:1", Role: project.RoleMix}}
+			p.Sub.Enabled = "off"
+			p.Spatial.PaDirectivity = dir
+			p.Listener = project.Listener{X: 0, Y: pr.DepthM / 2, Z: 1.2}
+			pp, err := prepare(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dc = venue.CriticalDistanceFor(pp.pr, pp.p.Reverb)
+			_, _, d0 = spatial.Direction(pp.p.Listener.X, pp.p.Listener.Y, pp.p.Listener.Z, pp.p.Listener.YawDeg,
+				pp.p.Venue.Speakers[0].X, pp.p.Venue.Speakers[0].Y, pp.p.Venue.Speakers[0].Z)
+			ir, err := reverbIR(context.Background(), pp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total := len(in[0]) + firstArrivalSamples(pp.p) + len(ir[0])
+			direct, err := directCompute(context.Background(), pp, in, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late, err := reverbCompute(context.Background(), pp, in, ir, total)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := mixGainsFor(pp.p, pp.pr)
+			eDirect := energy(direct) * float64(g.direct*g.direct)
+			eLate := energy(late) * float64(g.reverb*g.reverb)
+			ratios[dir] = 10 * math.Log10(eLate/eDirect)
+		}
+		t.Logf("%-10s d=%.1fm dc=%.1fm  late/direct: omni=%+.1f dB, horn=%+.1f dB, line-array=%+.1f dB",
+			id, d0, dc, ratios[spatial.DirectivityOmni], ratios[spatial.DirectivityHorn], ratios[spatial.DirectivityLineArray])
+		if ratios[spatial.DirectivityOmni] >= 0 {
+			t.Errorf("%s: default omni has late reverb exceeding direct sound (%+.1f dB)", id, ratios[spatial.DirectivityOmni])
+		}
 	}
 }

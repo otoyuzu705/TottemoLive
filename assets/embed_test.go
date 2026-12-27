@@ -27,5 +27,16 @@ func TestShippedPresets(t *testing.T) {
 		if project.ExtractSoundPreset(again) != sp {
 			t.Errorf("%s: values out of range", info.Name)
 		}
+		// 同梱プリセットは新規既定値(omni / earlyMix=0.5)を使う
+		if sp.Spatial.PaDirectivity != "omni" || sp.Reverb.EarlyMix != 0.5 {
+			t.Errorf("%s: unexpected shipped defaults spatial=%+v reverb=%+v", info.Name, sp.Spatial, sp.Reverb)
+		}
+		// 適用先の部屋属性は常に維持される
+		club := project.New()
+		club.Reverb.CeilingHeightM, club.Reverb.WallMaterial, club.Reverb.AudienceDensity = 3.5, "concrete", 0.7
+		gotClub := club.ApplySoundPreset(sp)
+		if gotClub.Reverb.CeilingHeightM != 3.5 || gotClub.Reverb.WallMaterial != "concrete" || gotClub.Reverb.AudienceDensity != 0.7 {
+			t.Errorf("%s: overwrote club room attributes: %+v", info.Name, gotClub.Reverb)
+		}
 	}
 }

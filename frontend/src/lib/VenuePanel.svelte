@@ -3,6 +3,12 @@
   import type { project } from '../../wailsjs/go/models'
 
   const preset = $derived(app.venues.find((v) => v.id === app.proj?.venue.preset))
+  const effectiveRT60Sec = $derived.by(() => {
+    if (!preset || !app.proj) return 0
+    const d = Math.min(Math.max(app.proj.reverb.audienceDensity, 0), 1)
+    const scale = Math.max(app.proj.reverb.decayScale, 0.05)
+    return preset.rt60Sec * scale * (1 - 0.25 * d)
+  })
 
   function geom(s: project.Speaker) {
     if (!app.proj) return { elDeg: 0, dist: 0 }
@@ -30,7 +36,7 @@
     </select>
     {#if preset}
       <div class="meta">
-        横幅 {preset.widthM} m · 奥行き {preset.depthM} m · {app.proj.reverb.ceilingHeightM > 0 ? `天井高 ${app.proj.reverb.ceilingHeightM} m` : '野外(天井なし)'} · 残響時間 {preset.rt60Sec} 秒
+        横幅 {preset.widthM} m · 奥行き {preset.depthM} m · {app.proj.reverb.ceilingHeightM > 0 ? `天井高 ${app.proj.reverb.ceilingHeightM} m` : '野外(天井なし)'} · 残響時間 {effectiveRT60Sec.toFixed(2)} 秒
       </div>
     {/if}
 

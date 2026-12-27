@@ -192,31 +192,52 @@ func (p Project) Clone() Project {
 	return p
 }
 
+// rawPhase12 は旧JSON(Phase 1/2 の新規項目を持たないJSON)を判定するための読み込み用構造体。
+type rawPhase12 struct {
+	Venue *struct {
+		Speakers json.RawMessage `json:"speakers"`
+	} `json:"venue"`
+	Spatial *struct {
+		PaDirectivity json.RawMessage `json:"paDirectivity"`
+		PaHorizDeg    json.RawMessage `json:"paHorizDeg"`
+		PaVertDeg     json.RawMessage `json:"paVertDeg"`
+		ArrayElements json.RawMessage `json:"arrayElements"`
+		ArrayLengthM  json.RawMessage `json:"arrayLengthM"`
+		ArraySplayDeg json.RawMessage `json:"arraySplayDeg"`
+	} `json:"spatial"`
+	Reverb *struct {
+		EarlyMix        json.RawMessage `json:"earlyMix"`
+		EarlyOrder      json.RawMessage `json:"earlyOrder"`
+		CeilingHeightM  json.RawMessage `json:"ceilingHeightM"`
+		WallMaterial    json.RawMessage `json:"wallMaterial"`
+		AudienceDensity json.RawMessage `json:"audienceDensity"`
+	} `json:"reverb"`
+}
+
+func (r rawPhase12) isLegacyWithoutPhase12() bool {
+	if r.Spatial == nil && r.Reverb == nil {
+		return false
+	}
+	hasPhase12 := (r.Spatial != nil && (len(r.Spatial.PaDirectivity) > 0 ||
+		len(r.Spatial.PaHorizDeg) > 0 ||
+		len(r.Spatial.PaVertDeg) > 0 ||
+		len(r.Spatial.ArrayElements) > 0 ||
+		len(r.Spatial.ArrayLengthM) > 0 ||
+		len(r.Spatial.ArraySplayDeg) > 0)) ||
+		(r.Reverb != nil && (len(r.Reverb.EarlyMix) > 0 ||
+			len(r.Reverb.EarlyOrder) > 0 ||
+			len(r.Reverb.CeilingHeightM) > 0 ||
+			len(r.Reverb.WallMaterial) > 0 ||
+			len(r.Reverb.AudienceDensity) > 0))
+	return !hasPhase12
+}
+
 // Parse はJSONを読む。欠けた項目は既定値のままにし、範囲に丸める。
 // spatial または reverb があり、Phase 1/2 の新規項目が一切ない旧プロジェクトJSONでは、
 // 初期反射・観客吸音・天井高による容積変更・PA指向性を無効にして旧音響を維持する。
 func Parse(data []byte) (Project, error) {
 	p := New()
-	var raw struct {
-		Venue *struct {
-			Speakers json.RawMessage `json:"speakers"`
-		} `json:"venue"`
-		Spatial *struct {
-			PaDirectivity json.RawMessage `json:"paDirectivity"`
-			PaHorizDeg    json.RawMessage `json:"paHorizDeg"`
-			PaVertDeg     json.RawMessage `json:"paVertDeg"`
-			ArrayElements json.RawMessage `json:"arrayElements"`
-			ArrayLengthM  json.RawMessage `json:"arrayLengthM"`
-			ArraySplayDeg json.RawMessage `json:"arraySplayDeg"`
-		} `json:"spatial"`
-		Reverb *struct {
-			EarlyMix        json.RawMessage `json:"earlyMix"`
-			EarlyOrder      json.RawMessage `json:"earlyOrder"`
-			CeilingHeightM  json.RawMessage `json:"ceilingHeightM"`
-			WallMaterial    json.RawMessage `json:"wallMaterial"`
-			AudienceDensity json.RawMessage `json:"audienceDensity"`
-		} `json:"reverb"`
-	}
+	var raw rawPhase12
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Project{}, fmt.Errorf("project: %w", err)
 	}
@@ -224,18 +245,7 @@ func Parse(data []byte) (Project, error) {
 		// DefaultVenue のスピーカー(新規 aim 値を含む)が json.Unmarshal のスライス再利用で残らないようにする。
 		p.Venue.Speakers = nil
 	}
-	hasPhase12 := (raw.Spatial != nil && (len(raw.Spatial.PaDirectivity) > 0 ||
-		len(raw.Spatial.PaHorizDeg) > 0 ||
-		len(raw.Spatial.PaVertDeg) > 0 ||
-		len(raw.Spatial.ArrayElements) > 0 ||
-		len(raw.Spatial.ArrayLengthM) > 0 ||
-		len(raw.Spatial.ArraySplayDeg) > 0)) ||
-		(raw.Reverb != nil && (len(raw.Reverb.EarlyMix) > 0 ||
-			len(raw.Reverb.EarlyOrder) > 0 ||
-			len(raw.Reverb.CeilingHeightM) > 0 ||
-			len(raw.Reverb.WallMaterial) > 0 ||
-			len(raw.Reverb.AudienceDensity) > 0))
-	if (raw.Spatial != nil || raw.Reverb != nil) && !hasPhase12 {
+	if raw.isLegacyWithoutPhase12() {
 		p.Spatial.PaDirectivity = "omni"
 		p.Reverb.EarlyMix = 0
 		p.Reverb.CeilingHeightM = 0

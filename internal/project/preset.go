@@ -30,9 +30,12 @@ func ExtractSoundPreset(p Project) SoundPreset {
 }
 
 // ApplySoundPreset はプリセットの値を反映したプロジェクトを返す(範囲に丸める)。
+// 天井高・壁の材質・観客密度は会場の属性として、常に今のプロジェクトの値を残す。
 func (p Project) ApplySoundPreset(sp SoundPreset) Project {
 	p = p.Clone()
+	ceil, mat, density := p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity
 	p.PA, p.Sub, p.Spatial, p.Reverb, p.Output = sp.PA, sp.Sub, sp.Spatial, sp.Reverb, sp.Output
+	p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity = ceil, mat, density
 	p.Normalize()
 	return p
 }
@@ -103,18 +106,32 @@ func (s *PresetStore) Load(name string) (SoundPreset, error) {
 		return SoundPreset{}, err
 	}
 	data, err := os.ReadFile(filepath.Join(s.UserDir, name+presetExt))
+	fromUser := err == nil
 	if errors.Is(err, fs.ErrNotExist) && s.Shipped != nil {
 		data, err = fs.ReadFile(s.Shipped, name+presetExt)
 	}
 	if err != nil {
 		return SoundPreset{}, fmt.Errorf("プリセット %q を読めません: %w", name, err)
 	}
+	var raw rawPhase12
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return SoundPreset{}, fmt.Errorf("プリセット %q: %w", name, err)
+	}
 	// 欠けた項目は既定値、範囲外は丸め(手編集・古いプリセットへの備え)
 	base := ExtractSoundPreset(New())
+	// 旧ユーザープリセット(Phase 1/2 の項目を一切持たない)は、omni・早期反射 0 として旧音響に近づける。
+	// 同梱プリセットは新規既定値をそのまま使う。
+	if fromUser && raw.isLegacyWithoutPhase12() {
+		base.Spatial.PaDirectivity = "omni"
+		base.Reverb.EarlyMix = 0
+	}
 	if err := json.Unmarshal(data, &base); err != nil {
 		return SoundPreset{}, fmt.Errorf("プリセット %q: %w", name, err)
 	}
-	return ExtractSoundPreset(New().ApplySoundPreset(base)), nil
+	p := New()
+	p.PA, p.Sub, p.Spatial, p.Reverb, p.Output = base.PA, base.Sub, base.Spatial, base.Reverb, base.Output
+	p.Normalize()
+	return ExtractSoundPreset(p), nil
 }
 
 // Save はユーザープリセットとして保存する。出荷時と同名は保存できない。
