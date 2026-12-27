@@ -202,7 +202,7 @@ func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
 }
 
 // directKeyFor は直接音のキー。
-// 読むもの: リスナー、メイン・サブの位置(向き含む)、sub.*、spatial.hrirSet / headShadow / distanceRolloff / airAbsorption /
+// 読むもの: リスナー、メイン・サブの位置(向き含む)、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption /
 // airCompensation(有効なときだけ airCompensationMaxDb も) / paDirectivity(有効なときだけ角度・アレイ設定)、PAの出力。
 // (spatial.directLevelDb はミックス段が読む)
 func directKeyFor(pp *prepared, paKey string) string {
@@ -214,12 +214,12 @@ func directKeyFor(pp *prepared, paKey string) string {
 		subs = nil
 	}
 	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub,
-		p.Spatial.HrirSet, p.Spatial.HeadShadow, p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
 		paDirectivityKey(p.Spatial))
 }
 
 // earlyKeyFor は初期反射段のキー。
-// 読むもの: PAの出力、会場、リスナー、メイン位置・向き、サブの有無とクロスオーバー、HRIR、距離減衰、空気吸収・補正、
+// 読むもの: PAの出力、会場、リスナー、メイン位置・向き、サブの有無とクロスオーバー、HRIR、headShadow(kemar では使わないので固定)、距離減衰、空気吸収・補正、
 // PA指向性、初期反射の次数・天井高・材質・観客密度。
 // (reverb.earlyMix / reverb.mix / spatial.directLevelDb / 後期残響の設定はここに入らない)
 func earlyKeyFor(pp *prepared, paKey string) string {
@@ -229,9 +229,17 @@ func earlyKeyFor(pp *prepared, paKey string) string {
 		subXover = p.Sub.CrossoverHz
 	}
 	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subXover,
-		p.Spatial.HrirSet, p.Spatial.HeadShadow, p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
 		paDirectivityKey(p.Spatial),
 		p.Reverb.EarlyOrder, p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity)
+}
+
+// headShadowKey は、直接音のキーに入れる頭の影の強さ。実測の kemar には適用しないので固定値を返す。
+func headShadowKey(p project.Project) float64 {
+	if p.Spatial.HrirSet == spatial.KemarName {
+		return 0
+	}
+	return p.Spatial.HeadShadow
 }
 
 // airCompKey は、直接音のキーに入れる空気吸収の補正の設定。補正が無効(割合0または吸収なし)なら空

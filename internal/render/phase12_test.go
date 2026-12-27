@@ -337,3 +337,25 @@ func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 		}
 	}
 }
+
+// KEMAR時は headShadow を変えても直接音・初期反射の両段キーが変わらず、合成時は両段キーが変わること。
+func TestHeadShadowKeyKemarVsSynthetic(t *testing.T) {
+	base := project.New()
+	base.Venue = project.DefaultVenue()
+	pp := func(hrir string, shadow float64) *prepared {
+		p := base.Clone()
+		p.Spatial.HrirSet = hrir
+		p.Spatial.HeadShadow = shadow
+		return &prepared{p: p}
+	}
+
+	k0, k1 := pp(spatial.KemarName, 0.2), pp(spatial.KemarName, 0.9)
+	if directKeyFor(k0, "pa") != directKeyFor(k1, "pa") || earlyKeyFor(k0, "pa") != earlyKeyFor(k1, "pa") {
+		t.Errorf("kemar headShadow change invalidated direct or early key")
+	}
+
+	s0, s1 := pp("synthetic", 0.2), pp("synthetic", 0.9)
+	if directKeyFor(s0, "pa") == directKeyFor(s1, "pa") || earlyKeyFor(s0, "pa") == earlyKeyFor(s1, "pa") {
+		t.Errorf("synthetic headShadow change did not invalidate both direct and early keys")
+	}
+}
