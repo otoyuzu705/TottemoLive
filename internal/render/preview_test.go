@@ -96,6 +96,18 @@ func runInvalidationCases(t *testing.T, base project.Project, cases []invalidati
 	}
 }
 
+// kemar では headShadow が音に効かないので、変えても直接音のキャッシュを再計算しない。
+func TestPreviewCacheHeadShadowKemar(t *testing.T) {
+	base := testProject(makeSource(t, t.TempDir()))
+	base.Venue.Preset = "livehouse"
+	base.Spatial.HrirSet = "kemar"
+	base.Spatial.HeadShadow = 1.0
+	runInvalidationCases(t, base, []invalidationCase{
+		{"spatial.headShadow (kemar)", func(p *project.Project) { p.Spatial.HeadShadow = 0.5 }, nil},
+		{"spatial.hrirSet (kemar->brown-duda)", func(p *project.Project) { p.Spatial.HrirSet = "brown-duda" }, []string{"direct"}},
+	})
+}
+
 // 空気吸収の補正が有効な状態では、補正の設定・吸収の倍率・スピーカー位置が残響にも効き、座席は直接音だけに効く。
 func TestPreviewCacheInvalidationAirComp(t *testing.T) {
 	base := testProject(makeSource(t, t.TempDir()))

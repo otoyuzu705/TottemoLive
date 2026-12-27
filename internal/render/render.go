@@ -178,7 +178,7 @@ func paKeyParams(pa project.PA) project.PA {
 func paSpectrumKeyFor(paKey string) string { return hashKey(paKey, "bands") }
 
 // directKeyFor は直接音のキー。
-// 読むもの: リスナー、メイン・サブの位置、sub.*、spatial.hrirSet / headShadow / distanceRolloff / airAbsorption / airCompensation(有効なときだけ airCompensationMaxDb も)、PAの出力。
+// 読むもの: リスナー、メイン・サブの位置、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption / airCompensation(有効なときだけ airCompensationMaxDb も)、PAの出力。
 // (spatial.directLevelDb はミックス段が読む)
 // 左右のPAスピーカーを仮想スピーカーとして置き、リスナーの耳に届く直接音を作る。スピーカーが1本ならモノラル和を、
 // 2本以上ならチャンネルを順に割り当てる(L,R,L,R...)。サブウーファーが有効なときは、PA出力をクロスオーバーで分け、
@@ -192,7 +192,15 @@ func directKeyFor(pp *prepared, paKey string) string {
 		subs = nil
 	}
 	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub,
-		p.Spatial.HrirSet, p.Spatial.HeadShadow, p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p))
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p))
+}
+
+// headShadowKey は、直接音のキーに入れる頭の影の強さ。実測の kemar には適用しないので固定値を返す。
+func headShadowKey(p project.Project) float64 {
+	if p.Spatial.HrirSet == spatial.KemarName {
+		return 0
+	}
+	return p.Spatial.HeadShadow
 }
 
 // airCompKey は、直接音のキーに入れる空気吸収の補正の設定。補正が無効(割合0または吸収なし)なら空
