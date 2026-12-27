@@ -154,18 +154,18 @@ func parseKemarZipRaw(data []byte) ([]kemarRing, int, error) {
 }
 
 const (
-	kemarFFTSize      = 2048
-	kemarRefLowHz     = 400.0
-	kemarRefHighHz    = 1000.0
-	kemarEQStartHz    = 300.0
-	kemarEQFullHz     = 400.0
-	kemarEQTaperLoHz  = 14000.0
-	kemarEQTaperHiHz  = 20000.0
-	kemarEQMaxGain    = 4.0  // +12 dB
-	kemarEQMinGain    = 0.25 // -12 dB
-	kemarLFLowHz      = 200.0
-	kemarLFHighHz     = 400.0
-	kemarMinMagFloor  = 1e-6
+	kemarFFTSize     = 2048
+	kemarRefLowHz    = 400.0
+	kemarRefHighHz   = 1000.0
+	kemarEQStartHz   = 300.0
+	kemarEQFullHz    = 400.0
+	kemarEQTaperLoHz = 14000.0
+	kemarEQTaperHiHz = 20000.0
+	kemarEQMaxGain   = 4.0  // +12 dB
+	kemarEQMinGain   = 0.25 // -12 dB
+	kemarLFLowHz     = 200.0
+	kemarLFHighHz    = 400.0
+	kemarMinMagFloor = 1e-6
 )
 
 // equalizeKemarRings は KEMAR 実測 HRIR に以下の補正をその場で施す(タップ長と到達時間・ITD を保つ)。
