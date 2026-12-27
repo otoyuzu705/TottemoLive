@@ -404,6 +404,9 @@ func applyVenueForTest(p project.Project, id string) project.Project {
 	if err != nil {
 		panic(err)
 	}
+	// legacyRender は Phase1(初期反射・観客吸音)を持たないので、baseProject と同様にオフにする
+	q.Reverb.EarlyMix = 0
+	q.Reverb.AudienceDensity = 0
 	return q
 }
 

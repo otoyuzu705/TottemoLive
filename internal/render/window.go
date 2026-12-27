@@ -75,7 +75,13 @@ func (e *Engine) previewWindowOnce(ctx context.Context, p project.Project, start
 		return nil, err
 	}
 	revDelay := firstArrivalSamples(p)
-	outLen := songLen + revDelay + len(ir[0])
+	useEarly := earlyActive(p)
+	earlyTail := 0
+	if useEarly {
+		earlyTail = earlyMaxTail(pp)
+	}
+	tailLen := max(revDelay+len(ir[0]), earlyTail)
+	outLen := songLen + tailLen
 
 	// 窓 [s0, s1)(出力の時刻)。曲の終わり近くでも、長さを保つように手前へずらす
 	width := int(widthSec * sampleRate)
@@ -84,35 +90,47 @@ func (e *Engine) previewWindowOnce(ctx context.Context, p project.Project, start
 	last := min(max(outLen-width, 0), max(songLen+revDelay-minBusSec*sampleRate, 0))
 	s0 := min(max(int(math.Round(startSec*sampleRate)), 0), last)
 	s1 := min(s0+width, outLen)
-	// 窓に届く音は、窓より前のバスにもある(残響の尾と伝搬遅延)。その長さぶん手前から計算する
+	// 窓に届く音は、窓より前のバスにもある(残響・初期反射の尾と伝搬遅延)。その長さぶん手前から計算する
 	maxDelay := int(math.Ceil(venue.MaxDistanceM(pp.pr) / spatial.SpeedOfSound * sampleRate))
-	a := max(s0-len(ir[0])-maxDelay, 0)
+	lookback := max(len(ir[0])+maxDelay, earlyTail)
+	a := max(s0-lookback, 0)
 	seg, err := paSp.ReadRange(a, min(s1, songLen))
 	if err != nil {
 		return nil, err
 	}
 	n := s1 - a // 区間の出力の長さ(区間の先頭 = 曲の a サンプル目)
 
-	var direct, reverb [][]float32
-	var derr, rerr error
-	done := make(chan struct{}, 2)
+	var direct, early, reverb [][]float32
+	var derr, eerr, rerr error
+	waitCount := 2
+	if useEarly {
+		waitCount = 3
+	}
+	done := make(chan struct{}, waitCount)
 	go func() { direct, derr = directCompute(ctx, pp, seg, n); done <- struct{}{} }()
+	if useEarly {
+		go func() { early, eerr = earlyCompute(ctx, pp, seg, n); done <- struct{}{} }()
+	}
 	go func() { reverb, rerr = reverbCompute(ctx, pp, seg, ir, n); done <- struct{}{} }()
-	for range 2 {
+	for range waitCount {
 		<-done
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := errors.Join(derr, rerr); err != nil {
+	if err := errors.Join(derr, eerr, rerr); err != nil {
 		return nil, err
 	}
 
 	// 出力の時刻 [s0, s1) にそろえる。残響は、最初の直達音(revDelay)から始まる
 	directW := cropRange(direct, s0-a, s1-a)
+	var earlyW [][]float32
+	if useEarly {
+		earlyW = cropRange(early, s0-a, s1-a)
+	}
 	reverbW := cropRange(reverb, s0-a-revDelay, s1-a-revDelay)
 	gains := mixGainsFor(p, pp.pr)
-	out := mix(gains, directW, reverbW, 0)
+	out := mixAll(gains, directW, earlyW, reverbW, 0)
 
 	if s0 == 0 && s1 == outLen {
 		master(out, sampleRate, p.Output) // 窓が曲全体なら、推定せず正確に測れる

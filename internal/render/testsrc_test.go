@@ -116,13 +116,15 @@ func newTestEngine(t testing.TB) *Engine {
 }
 
 // baseProject は、既定値のプロジェクトから、既定でオンにしている音色の補正(プレゼンス・空気吸収の補正・
-// Brown–Duda のHRIR)を切ったもの。旧実装の写し(legacy_test.go など)との一致や、段のキャッシュの無効化の表は、
-// これらが無い状態を前提にしている。各機能そのものは専用のテスト(pa_presence_test.go・air_comp_test.go・
-// spatial の brownduda_test.go)で確かめ、既定値のままの書き出しは TestDefaultProjectRenders で確かめる。
+// Brown–Duda のHRIR・Phase1/2の初期反射/観客吸音/PA指向性)を切ったもの。旧実装の写し(legacy_test.go など)との一致や、段のキャッシュの無効化の表は、
+// これらが無い状態を前提にしている。各機能そのものは専用のテストで確かめ、既定値のままの書き出しは TestDefaultProjectRenders で確かめる。
 func baseProject() project.Project {
 	p := project.New()
 	p.PA.PresenceDb = 0
 	p.Spatial.AirCompensation = 0
 	p.Spatial.HrirSet = "synthetic"
+	p.Spatial.PaDirectivity = "omni"
+	p.Reverb.EarlyMix = 0
+	p.Reverb.AudienceDensity = 0
 	return p
 }

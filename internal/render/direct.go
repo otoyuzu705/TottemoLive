@@ -39,9 +39,13 @@ func newDirectProc(pp *prepared) *directProc {
 	d := &directProc{pp: pp, subOn: subsActive(p), out: newFrameQueue(2)}
 	for _, s := range p.Venue.Speakers {
 		az, el, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
+		aim := spatial.SpeakerAim{YawDeg: s.AimYawDeg, TiltDeg: s.AimTiltDeg}
+		hDeg, vDeg := spatial.SpeakerLocalAngles(s.X, s.Y, s.Z, aim, p.Listener.X, p.Listener.Y, p.Listener.Z)
 		d.spk = append(d.spk, spatial.NewDirectStream(sampleRate, dist, az, el, pp.set, spatial.DirectParams{
 			Rolloff: p.Spatial.DistanceRolloff, AirAbsorption: p.Spatial.AirAbsorption,
-			AirComp: airCompFor(p, pp.pr, s),
+			AirComp:       airCompFor(p, pp.pr, s),
+			Directivity:   paDirectivityFor(p.Spatial),
+			HorizAngleDeg: hDeg, VertAngleDeg: vDeg,
 		}))
 		d.q = append(d.q, newFrameQueue(2))
 		if d.subOn {
