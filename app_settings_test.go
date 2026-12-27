@@ -128,8 +128,9 @@ func TestSetSettingsMovesCacheDir(t *testing.T) {
 	if err != nil || r.URL == "" {
 		t.Fatalf("preview: %+v %v", r, err)
 	}
-	if n := countFilesWithPrefix(dirA, "tottemolive-render-"); n != 3 {
-		t.Errorf("%d spool files in the cache dir, want 3", n)
+	// 既定の PA・直音・初期反射・残響の4本
+	if n := countFilesWithPrefix(dirA, "tottemolive-render-"); n != 4 {
+		t.Errorf("%d spool files in the cache dir, want 4 (PA, direct, early reflections, reverb)", n)
 	}
 	if n := countFilesWithPrefix(dirA, "tottemolive-preview-"); n != 1 {
 		t.Errorf("%d preview wav files in the cache dir, want 1", n)
@@ -160,8 +161,9 @@ func TestSetSettingsMovesCacheDir(t *testing.T) {
 	if err != nil || r2.URL == "" {
 		t.Fatalf("preview after the move: %+v %v", r2, err)
 	}
-	if n := countFilesWithPrefix(dirB, "tottemolive-render-"); n != 3 {
-		t.Errorf("%d spool files in the new cache dir, want 3", n)
+	// 既定の PA・直音・初期反射・残響の4本
+	if n := countFilesWithPrefix(dirB, "tottemolive-render-"); n != 4 {
+		t.Errorf("%d spool files in the new cache dir, want 4 (PA, direct, early reflections, reverb)", n)
 	}
 	if res, err := http.Get(srv.URL + r2.URL); err != nil || res.StatusCode != 200 {
 		t.Errorf("new preview URL: %v %v", res, err)
@@ -180,8 +182,9 @@ func TestSetSettingsTogglesCache(t *testing.T) {
 	if _, err := a.RenderPreview(p); err != nil {
 		t.Fatal(err)
 	}
-	if countFilesWithPrefix(dir, "tottemolive-render-") != 3 {
-		t.Fatal("expected spools while the cache is on")
+	// 既定の PA・直音・初期反射・残響の4本
+	if n := countFilesWithPrefix(dir, "tottemolive-render-"); n != 4 {
+		t.Fatalf("%d spool files while the cache is on, want 4 (PA, direct, early reflections, reverb)", n)
 	}
 
 	if err := a.SetSettings(settings.Settings{CacheEnabled: false, CacheDir: dir}); err != nil {
@@ -218,8 +221,9 @@ func TestSetSettingsTogglesCache(t *testing.T) {
 	if _, err := a.RenderPreview(p); err != nil {
 		t.Fatal(err)
 	}
-	if n := countFilesWithPrefix(dir, "tottemolive-render-"); n != 3 {
-		t.Errorf("%d spool files after enabling, want 3", n)
+	// 既定の PA・直音・初期反射・残響の4本
+	if n := countFilesWithPrefix(dir, "tottemolive-render-"); n != 4 {
+		t.Errorf("%d spool files after enabling, want 4 (PA, direct, early reflections, reverb)", n)
 	}
 }
 

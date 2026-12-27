@@ -30,10 +30,12 @@ type Source struct {
 }
 
 type Speaker struct {
-	ID string  `json:"id"`
-	X  float64 `json:"x"`
-	Y  float64 `json:"y"`
-	Z  float64 `json:"z"`
+	ID         string  `json:"id"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Z          float64 `json:"z"`
+	AimYawDeg  float64 `json:"aimYawDeg,omitempty"`  // 水平の向き(度)。0 = 客席側(+y)、正で右回り
+	AimTiltDeg float64 `json:"aimTiltDeg,omitempty"` // 上下の傾き(度)。0 = 水平、負で下向き、正で上向き
 }
 
 // Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)の位置。
@@ -88,6 +90,13 @@ type Spatial struct {
 	AirCompensation      float64 `json:"airCompensation"`
 	AirCompensationMaxDb float64 `json:"airCompensationMaxDb"`
 	DirectLevelDb        float64 `json:"directLevelDb"`
+	// PA指向性・簡易ラインアレイ(Phase 2)。
+	PaDirectivity string  `json:"paDirectivity"`
+	PaHorizDeg    float64 `json:"paHorizDeg"`
+	PaVertDeg     float64 `json:"paVertDeg"`
+	ArrayElements int     `json:"arrayElements"`
+	ArrayLengthM  float64 `json:"arrayLengthM"`
+	ArraySplayDeg float64 `json:"arraySplayDeg"`
 }
 
 type Reverb struct {
@@ -110,6 +119,12 @@ type Reverb struct {
 	// (LowCrossoverHz 以下)。立ち上がりの後の残響(尾)のレベルは変わらない。
 	BuildUpMs    float64 `json:"buildUpMs"`
 	LowBuildUpMs float64 `json:"lowBuildUpMs"`
+	// Phase 1: 鏡像音源法による方向別初期反射と部屋音響(天井高・材質・観客密度)。
+	EarlyMix        float64 `json:"earlyMix"`
+	EarlyOrder      int     `json:"earlyOrder"`
+	CeilingHeightM  float64 `json:"ceilingHeightM"`
+	WallMaterial    string  `json:"wallMaterial"`
+	AudienceDensity float64 `json:"audienceDensity"`
 }
 
 type Output struct {
@@ -137,8 +152,8 @@ func DefaultVenue() Venue {
 	return Venue{
 		Preset: "arena",
 		Speakers: []Speaker{
-			{ID: "L", X: -12, Y: 0, Z: 8},
-			{ID: "R", X: 12, Y: 0, Z: 8},
+			{ID: "L", X: -12, Y: 0, Z: 8, AimYawDeg: -5, AimTiltDeg: -10},
+			{ID: "R", X: 12, Y: 0, Z: 8, AimYawDeg: 5, AimTiltDeg: -10},
 		},
 		Subs: []Speaker{
 			{ID: "SubL", X: -7, Y: 1, Z: 0.3},
@@ -177,9 +192,65 @@ func (p Project) Clone() Project {
 	return p
 }
 
+// rawPhase12 は旧JSON(Phase 1/2 の新規項目を持たないJSON)を判定するための読み込み用構造体。
+type rawPhase12 struct {
+	Venue *struct {
+		Speakers json.RawMessage `json:"speakers"`
+	} `json:"venue"`
+	Spatial *struct {
+		PaDirectivity json.RawMessage `json:"paDirectivity"`
+		PaHorizDeg    json.RawMessage `json:"paHorizDeg"`
+		PaVertDeg     json.RawMessage `json:"paVertDeg"`
+		ArrayElements json.RawMessage `json:"arrayElements"`
+		ArrayLengthM  json.RawMessage `json:"arrayLengthM"`
+		ArraySplayDeg json.RawMessage `json:"arraySplayDeg"`
+	} `json:"spatial"`
+	Reverb *struct {
+		EarlyMix        json.RawMessage `json:"earlyMix"`
+		EarlyOrder      json.RawMessage `json:"earlyOrder"`
+		CeilingHeightM  json.RawMessage `json:"ceilingHeightM"`
+		WallMaterial    json.RawMessage `json:"wallMaterial"`
+		AudienceDensity json.RawMessage `json:"audienceDensity"`
+	} `json:"reverb"`
+}
+
+func (r rawPhase12) isLegacyWithoutPhase12() bool {
+	if r.Spatial == nil && r.Reverb == nil {
+		return false
+	}
+	hasPhase12 := (r.Spatial != nil && (len(r.Spatial.PaDirectivity) > 0 ||
+		len(r.Spatial.PaHorizDeg) > 0 ||
+		len(r.Spatial.PaVertDeg) > 0 ||
+		len(r.Spatial.ArrayElements) > 0 ||
+		len(r.Spatial.ArrayLengthM) > 0 ||
+		len(r.Spatial.ArraySplayDeg) > 0)) ||
+		(r.Reverb != nil && (len(r.Reverb.EarlyMix) > 0 ||
+			len(r.Reverb.EarlyOrder) > 0 ||
+			len(r.Reverb.CeilingHeightM) > 0 ||
+			len(r.Reverb.WallMaterial) > 0 ||
+			len(r.Reverb.AudienceDensity) > 0))
+	return !hasPhase12
+}
+
 // Parse はJSONを読む。欠けた項目は既定値のままにし、範囲に丸める。
+// spatial または reverb があり、Phase 1/2 の新規項目が一切ない旧プロジェクトJSONでは、
+// 初期反射・観客吸音・天井高による容積変更・PA指向性を無効にして旧音響を維持する。
 func Parse(data []byte) (Project, error) {
 	p := New()
+	var raw rawPhase12
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Project{}, fmt.Errorf("project: %w", err)
+	}
+	if raw.Venue != nil && len(raw.Venue.Speakers) > 0 {
+		// DefaultVenue のスピーカー(新規 aim 値を含む)が json.Unmarshal のスライス再利用で残らないようにする。
+		p.Venue.Speakers = nil
+	}
+	if raw.isLegacyWithoutPhase12() {
+		p.Spatial.PaDirectivity = "omni"
+		p.Reverb.EarlyMix = 0
+		p.Reverb.CeilingHeightM = 0
+		p.Reverb.AudienceDensity = 0
+	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return Project{}, fmt.Errorf("project: %w", err)
 	}

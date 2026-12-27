@@ -177,12 +177,34 @@ func paKeyParams(pa project.PA) project.PA {
 // paSpectrumKeyFor は、PA出力の帯域レベルのキー。読むもの: PAの出力だけ。座席・会場・残響・ミックス・マスターには依らない。
 func paSpectrumKeyFor(paKey string) string { return hashKey(paKey, "bands") }
 
+// paDirectivityFor は Project.Spatial から PA 指向性設定を作る。
+func paDirectivityFor(s project.Spatial) spatial.DirectivityParams {
+	return spatial.DirectivityParams{
+		Mode:          s.PaDirectivity,
+		HorizDeg:      s.PaHorizDeg,
+		VertDeg:       s.PaVertDeg,
+		ArrayElements: s.ArrayElements,
+		ArrayLengthM:  s.ArrayLengthM,
+		ArraySplayDeg: s.ArraySplayDeg,
+	}
+}
+
+// paDirectivityKey はキャッシュキーに入れる指向性設定。omni のときは無効なので他の値を無視する。
+func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
+	d := paDirectivityFor(s)
+	if !d.Active() {
+		return spatial.DirectivityParams{Mode: spatial.DirectivityOmni}
+	}
+	if d.Mode != spatial.DirectivityLineArray {
+		d.ArrayElements, d.ArrayLengthM, d.ArraySplayDeg = 0, 0, 0
+	}
+	return d
+}
+
 // directKeyFor は直接音のキー。
-// 読むもの: リスナー、メイン・サブの位置、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption / airCompensation(有効なときだけ airCompensationMaxDb も)、PAの出力。
+// 読むもの: リスナー、メイン・サブの位置(向き含む)、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption /
+// airCompensation(有効なときだけ airCompensationMaxDb も) / paDirectivity(有効なときだけ角度・アレイ設定)、PAの出力。
 // (spatial.directLevelDb はミックス段が読む)
-// 左右のPAスピーカーを仮想スピーカーとして置き、リスナーの耳に届く直接音を作る。スピーカーが1本ならモノラル和を、
-// 2本以上ならチャンネルを順に割り当てる(L,R,L,R...)。サブウーファーが有効なときは、PA出力をクロスオーバーで分け、
-// メインには中高域だけを送り、低域はサブ経路(左右のモノ和 → 距離減衰・遅延 → 両耳に同じ信号)で足す。
 func directKeyFor(pp *prepared, paKey string) string {
 	p := pp.p
 	sub := p.Sub
@@ -192,7 +214,24 @@ func directKeyFor(pp *prepared, paKey string) string {
 		subs = nil
 	}
 	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub,
-		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p))
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
+		paDirectivityKey(p.Spatial))
+}
+
+// earlyKeyFor は初期反射段のキー。
+// 読むもの: PAの出力、会場、リスナー、メイン位置・向き、サブの有無とクロスオーバー、HRIR、headShadow(kemar では使わないので固定)、距離減衰、空気吸収・補正、
+// PA指向性、初期反射の次数・天井高・材質・観客密度。
+// (reverb.earlyMix / reverb.mix / spatial.directLevelDb / 後期残響の設定はここに入らない)
+func earlyKeyFor(pp *prepared, paKey string) string {
+	p := pp.p
+	subXover := 0.0
+	if subsActive(p) {
+		subXover = p.Sub.CrossoverHz
+	}
+	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subXover,
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
+		paDirectivityKey(p.Spatial),
+		p.Reverb.EarlyOrder, p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity)
 }
 
 // headShadowKey は、直接音のキーに入れる頭の影の強さ。実測の kemar には適用しないので固定値を返す。
@@ -240,8 +279,14 @@ func radiatedAirComp(p project.Project, pr venue.Preset) spatial.AirComp {
 // reverbIR は会場IRに、空気吸収の補正EQ(有効なとき)を畳み込んだもの。長さは venue.BuildIR と同じ
 // (線形位相FIRの群遅延ぶん前を捨て、末尾の同じ長さを捨てる)。無効なら BuildIR の結果そのもの。
 // 残響の入力(放射された音)にFIRを掛けるのと同じ結果になる。
+// 観客密度 audienceDensity > 0 のときは、残響時間と高域ダンプ周波数を観客吸音に応じて補正する。
 func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
-	ir := venue.BuildIR(pp.pr, pp.p.Reverb, sampleRate)
+	r := pp.p.Reverb
+	if r.AudienceDensity > 0 {
+		r.DecayScale *= venue.AudienceRTScale(r.AudienceDensity)
+		r.HighDampHz *= venue.AudienceHighDampScale(r.AudienceDensity)
+	}
+	ir := venue.BuildIR(pp.pr, r, sampleRate)
 	fir := spatial.AirCompFIR(radiatedAirComp(pp.p, pp.pr), pp.p.Spatial.AirAbsorption, sampleRate)
 	if fir == nil {
 		return ir, nil
@@ -258,10 +303,10 @@ func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 
 // reverbKeyFor は残響のキー。スピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
-// 読むもの: 会場、reverb.preDelayMs / decayScale / highDampHz / low*(低域の残響) / high*(高域の残響) / buildUpMs・lowBuildUpMs(立ち上がり)、
-// sub.*(サブが有効か・レベル・クロスオーバー。サブの低域も会場を励起するので残響に入る)、
+// 読むもの: 会場、reverb.preDelayMs / decayScale / highDampHz / low*(低域の残響) / high*(高域の残響) / buildUpMs・lowBuildUpMs(立ち上がり) /
+// audienceDensity(観客吸音)、sub.*(サブが有効か・レベル・クロスオーバー)、
 // 空気吸収の補正が有効なときだけ、補正EQ(メインの位置・会場で決まる)と spatial.airAbsorption、PAの出力。
-// (reverb.mix はミックス段)
+// (reverb.mix / reverb.earlyMix はミックス段。reverb.ceilingHeightM / wallMaterial は初期反射と臨界距離)
 func reverbKeyFor(pp *prepared, paKey string) string {
 	r := pp.p.Reverb
 	sub := pp.p.Sub
@@ -276,7 +321,7 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 	}
 	return hashKey(paKey, pp.p.Venue.Preset, r.PreDelayMs, r.DecayScale, r.HighDampHz,
 		r.LowCoherence, r.LowDecayScale, r.LowLevelDb, r.LowCrossoverHz, r.HighDecayScale, r.HighDecayHz,
-		r.BuildUpMs, r.LowBuildUpMs, active, sub, comp, air)
+		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, active, sub, comp, air)
 }
 
 // fohReference は、サブの時間合わせと空気吸収の補正の基準点(現場のFOH: 客席の中央、奥行きの半分、耳の高さ)。
@@ -301,25 +346,21 @@ func subsActive(p project.Project) bool {
 	return p.Sub.Enabled == "on" && len(p.Venue.Subs) > 0
 }
 
-// mixGains は、ミックスの2本のゲイン(線形)。
-type mixGains struct{ direct, reverb float32 }
+// mixGains は、ミックスの3本(直接音・初期反射・後期残響)のゲイン(線形)。
+// 3つは互いに独立に調整できる。
+type mixGains struct{ direct, early, reverb float32 }
 
-// mixGainsFor は、直接音・残響のゲインを決める。
+// mixGainsFor は、直接音・初期反射・後期残響のゲインを決める。
 //
 // 直接音: spatial.directLevelDb だけ(距離による大きさは、スピーカーごとの距離減衰で既に掛かっている)。
-// 残響: 会場の物理的な値を基準にする。残響(拡散音場)の大きさは、リスナーの位置に依らず一定で、直接音は
-// 距離に応じて変わる。両者が等しくなる距離が臨界距離で、会場の容積・残響時間・PAの指向係数から決まる
-// (venue.CriticalDistanceM)。そこで、残響のゲインを「臨界距離にいるときの、メイン全部の直接音のエネルギーの和」
-// (1本のゲイン × √本数)にする。すると、臨界距離より近い席では直接音が主役、遠い席では残響が主役になり、
-// 会場による違いも出る。拡散音場のエネルギーは各スピーカーが放射したエネルギーの和なので、振幅の和(× 本数)
-// ではない(以前は × 本数で、2本で約 +3 dB 残響が大きすぎた)。
-// reverb.mix は、その上の補正で、基準値(venue.NominalMix)のときに物理的な値、0 で残響なし、1 で約 +9 dB。
-// (直接音を (1 - mix) で薄める従来のクロスフェードはやめた。全体の音量はラウドネス調整で決まる)
+// 初期反射: reverb.earlyMix だけ(鏡像音源の物理振幅に対する倍率。直接音・後期残響とは独立)。
+// 後期残響: 会場の物理的な値(臨界距離での直接音のエネルギー和)を基準にし、reverb.mix で補正する。
 func mixGainsFor(p project.Project, pr venue.Preset) mixGains {
-	dc := venue.CriticalDistanceM(pr, p.Reverb.DecayScale)
+	dc := venue.CriticalDistanceFor(pr, p.Reverb)
 	reverb := math.Sqrt(float64(len(p.Venue.Speakers))) * spatial.Gain(dc, p.Spatial.DistanceRolloff) * p.Reverb.Mix / venue.NominalMix
 	return mixGains{
 		direct: float32(dsp.DbToLin(p.Spatial.DirectLevelDb)),
+		early:  float32(p.Reverb.EarlyMix),
 		reverb: float32(reverb),
 	}
 }

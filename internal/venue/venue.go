@@ -20,14 +20,17 @@ import (
 
 // Preset は会場1つぶんの定義。
 type Preset struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	WidthM   float64           `json:"widthM"` // 客席側の横幅(x は ±WidthM/2)
-	DepthM   float64           `json:"depthM"` // ステージ中央から客席最後方までの距離(y は 0〜DepthM)
-	Speakers []project.Speaker `json:"speakers"`
-	Subs     []project.Speaker `json:"subs"`
-	Reverb   project.Reverb    `json:"reverb"`  // 残響パラメーターの既定値
-	RT60Sec  float64           `json:"rt60Sec"` // 会場IRの残響時間(decayScale=1)
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	WidthM          float64           `json:"widthM"`  // 客席側の横幅(x は ±WidthM/2)
+	DepthM          float64           `json:"depthM"`  // ステージ中央から客席最後方までの距離(y は 0〜DepthM)
+	HeightM         float64           `json:"heightM"` // 天井高(m)。野外など天井がない会場は 0
+	WallMaterial    string            `json:"wallMaterial"`
+	AudienceDensity float64           `json:"audienceDensity"`
+	Speakers        []project.Speaker `json:"speakers"`
+	Subs            []project.Speaker `json:"subs"`
+	Reverb          project.Reverb    `json:"reverb"`  // 残響パラメーターの既定値
+	RT60Sec         float64           `json:"rt60Sec"` // 会場IRの残響時間(decayScale=1)
 	// VolumeM3 は会場の容積(m³)、Q はPAの指向係数(無指向で1。ホーンやラインアレイで約10)。
 	// 臨界距離(直接音と残響が同じ大きさになる距離)を決める。
 	VolumeM3 float64 `json:"volumeM3"`
@@ -35,40 +38,46 @@ type Preset struct {
 }
 
 var presets = []Preset{
-	{ID: "club", Name: "クラブ", WidthM: 8, DepthM: 10,
-		Speakers: speakers(2, 2),
+	{ID: "club", Name: "クラブ", WidthM: 8, DepthM: 10, HeightM: 3.5,
+		WallMaterial: "concrete", AudienceDensity: 0.7,
+		Speakers: aimedSpeakers(2, 2, 5, -5),
 		Subs:     subs(1.2),
-		Reverb:   reverb(5, 9000, 1.2, 3, 0.8),
+		Reverb:   reverbWithRoom(5, 9000, 1.2, 3, 0.8, 0.5, 3.5, "concrete", 0.7),
 		RT60Sec:  0.35,
 		VolumeM3: 280, Q: 10},
-	{ID: "livehouse", Name: "ライブハウス", WidthM: 12, DepthM: 14,
-		Speakers: speakers(3, 2.5),
+	{ID: "livehouse", Name: "ライブハウス", WidthM: 12, DepthM: 14, HeightM: 5.0,
+		WallMaterial: "curtain", AudienceDensity: 0.8,
+		Speakers: aimedSpeakers(3, 2.5, 5, -5),
 		Subs:     subs(2),
-		Reverb:   reverb(8, 7000, 1.3, 3, 0.75),
+		Reverb:   reverbWithRoom(8, 7000, 1.3, 3, 0.75, 0.5, 5.0, "curtain", 0.8),
 		RT60Sec:  0.5,
 		VolumeM3: 840, Q: 10},
-	{ID: "hall", Name: "ホール", WidthM: 30, DepthM: 40,
-		Speakers: speakers(7, 6),
+	{ID: "hall", Name: "ホール", WidthM: 30, DepthM: 40, HeightM: 12.0,
+		WallMaterial: "wood", AudienceDensity: 0.7,
+		Speakers: aimedSpeakers(7, 6, 5, -8),
 		Subs:     subs(4),
-		Reverb:   reverb(25, 6500, 1.3, 3, 0.65),
+		Reverb:   reverbWithRoom(25, 6500, 1.3, 3, 0.65, 0.5, 12.0, "wood", 0.7),
 		RT60Sec:  1.8,
 		VolumeM3: 14400, Q: 10},
-	{ID: "arena", Name: "アリーナ", WidthM: 80, DepthM: 70,
-		Speakers: speakers(12, 8),
+	{ID: "arena", Name: "アリーナ", WidthM: 80, DepthM: 70, HeightM: 25.0,
+		WallMaterial: "concrete", AudienceDensity: 0.8,
+		Speakers: aimedSpeakers(12, 8, 5, -10),
 		Subs:     subs(7),
 		Reverb:   arenaReverb(),
 		RT60Sec:  2.8,
 		VolumeM3: 140000, Q: 10},
-	{ID: "outdoor", Name: "野外フェス", WidthM: 100, DepthM: 120,
-		Speakers: speakers(10, 6),
+	{ID: "outdoor", Name: "野外フェス", WidthM: 100, DepthM: 120, HeightM: 0,
+		WallMaterial: "outdoor", AudienceDensity: 0.6,
+		Speakers: aimedSpeakers(10, 6, 5, -5),
 		Subs:     subs(6),
-		Reverb:   reverb(90, 7000, 1.0, 0, 0.8),
+		Reverb:   reverbWithRoom(90, 7000, 1.0, 0, 0.8, 0.3, 0, "outdoor", 0.6),
 		RT60Sec:  0.7,
 		VolumeM3: 1000000, Q: 10},
-	{ID: "dome", Name: "ドーム", WidthM: 120, DepthM: 100,
-		Speakers: speakers(18, 14),
+	{ID: "dome", Name: "ドーム", WidthM: 120, DepthM: 100, HeightM: 50.0,
+		WallMaterial: "membrane", AudienceDensity: 0.8,
+		Speakers: aimedSpeakers(18, 14, 5, -12),
 		Subs:     subs(10),
-		Reverb:   reverb(70, 5500, 1.4, 3, 0.55),
+		Reverb:   reverbWithRoom(70, 5500, 1.4, 3, 0.55, 0.5, 50.0, "membrane", 0.8),
 		RT60Sec:  3.8,
 		VolumeM3: 600000, Q: 10},
 }
@@ -90,28 +99,44 @@ func CriticalDistanceM(pr Preset, decayScale float64) float64 {
 	return 0.057 * math.Sqrt(pr.Q*pr.VolumeM3/(pr.RT60Sec*math.Max(decayScale, 0.05)))
 }
 
-// reverb は会場プリセットの残響の既定値。高域の残響は、境界周波数を4 kHz、長さの倍率を会場ごとに決める(大きい会場ほど高域が早く減衰する)。低域の残響は、左右の相関を1(自然な拡散音場)、
-// 境界周波数を250 Hzにして、低域の長さの倍率とレベルだけを会場ごとに決める
-// (開けた野外は低域がこもらないので 1.0 倍・0 dB)。
-func reverb(preDelayMs, highDampHz, lowDecayScale, lowLevelDb, highDecayScale float64) project.Reverb {
+// EffectiveVolumeM3 は現在の天井高を反映した実効容積(m³)。野外または天井高0以下ならプリセットの容積を使う。
+func EffectiveVolumeM3(pr Preset, r project.Reverb) float64 {
+	if r.CeilingHeightM > 0 && r.WallMaterial != "outdoor" && pr.WallMaterial != "outdoor" {
+		return pr.WidthM * pr.DepthM * r.CeilingHeightM
+	}
+	return pr.VolumeM3
+}
+
+// CriticalDistanceFor は天井高と観客密度による実効容積・残響時間を反映した臨界距離(m)。
+func CriticalDistanceFor(pr Preset, r project.Reverb) float64 {
+	vol := EffectiveVolumeM3(pr, r)
+	rt := pr.RT60Sec * math.Max(r.DecayScale, 0.05) * AudienceRTScale(r.AudienceDensity)
+	return 0.057 * math.Sqrt(pr.Q*vol/math.Max(rt, 0.05))
+}
+
+func reverbWithRoom(preDelayMs, highDampHz, lowDecayScale, lowLevelDb, highDecayScale, earlyMix, ceilingH float64, wallMat string, density float64) project.Reverb {
 	return project.Reverb{
 		Mix: NominalMix, PreDelayMs: preDelayMs, DecayScale: 1, HighDampHz: highDampHz,
 		LowCoherence: 1, LowDecayScale: lowDecayScale, LowLevelDb: lowLevelDb, LowCrossoverHz: 250,
 		HighDecayScale: highDecayScale, HighDecayHz: 4000,
+		EarlyMix: earlyMix, EarlyOrder: 2, CeilingHeightM: ceilingH, WallMaterial: wallMat, AudienceDensity: density,
 	}
 }
 
 // arenaReverb はアリーナの残響。新規プロジェクトの既定の会場なので、聴いて決めた値(残響量を基準値より少し控えめに、
 // プリディレイを短く、高域ダンプを高く、立ち上がりを付ける)にしている。新規プロジェクトの残響(params の表の既定値)と一致させる。
 func arenaReverb() project.Reverb {
-	r := reverb(25, 9700, 1.3, 3, 0.6)
+	r := reverbWithRoom(25, 9700, 1.3, 3, 0.6, 0.5, 25.0, "concrete", 0.8)
 	r.Mix = 0.31
 	r.BuildUpMs, r.LowBuildUpMs = 20, 25
 	return r
 }
 
-func speakers(x, z float64) []project.Speaker {
-	return []project.Speaker{{ID: "L", X: -x, Y: 0, Z: z}, {ID: "R", X: x, Y: 0, Z: z}}
+func aimedSpeakers(x, z, toeInDeg, tiltDeg float64) []project.Speaker {
+	return []project.Speaker{
+		{ID: "L", X: -x, Y: 0, Z: z, AimYawDeg: -toeInDeg, AimTiltDeg: tiltDeg},
+		{ID: "R", X: x, Y: 0, Z: z, AimYawDeg: toeInDeg, AimTiltDeg: tiltDeg},
+	}
 }
 
 // List は会場プリセット一覧(コピー)を返す。

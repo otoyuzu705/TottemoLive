@@ -213,6 +213,11 @@ export namespace project {
 	    highDecayHz: number;
 	    buildUpMs: number;
 	    lowBuildUpMs: number;
+	    earlyMix: number;
+	    earlyOrder: number;
+	    ceilingHeightM: number;
+	    wallMaterial: string;
+	    audienceDensity: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Reverb(source);
@@ -232,6 +237,11 @@ export namespace project {
 	        this.highDecayHz = source["highDecayHz"];
 	        this.buildUpMs = source["buildUpMs"];
 	        this.lowBuildUpMs = source["lowBuildUpMs"];
+	        this.earlyMix = source["earlyMix"];
+	        this.earlyOrder = source["earlyOrder"];
+	        this.ceilingHeightM = source["ceilingHeightM"];
+	        this.wallMaterial = source["wallMaterial"];
+	        this.audienceDensity = source["audienceDensity"];
 	    }
 	}
 	export class Spatial {
@@ -242,6 +252,12 @@ export namespace project {
 	    airCompensation: number;
 	    airCompensationMaxDb: number;
 	    directLevelDb: number;
+	    paDirectivity: string;
+	    paHorizDeg: number;
+	    paVertDeg: number;
+	    arrayElements: number;
+	    arrayLengthM: number;
+	    arraySplayDeg: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Spatial(source);
@@ -256,6 +272,12 @@ export namespace project {
 	        this.airCompensation = source["airCompensation"];
 	        this.airCompensationMaxDb = source["airCompensationMaxDb"];
 	        this.directLevelDb = source["directLevelDb"];
+	        this.paDirectivity = source["paDirectivity"];
+	        this.paHorizDeg = source["paHorizDeg"];
+	        this.paVertDeg = source["paVertDeg"];
+	        this.arrayElements = source["arrayElements"];
+	        this.arrayLengthM = source["arrayLengthM"];
+	        this.arraySplayDeg = source["arraySplayDeg"];
 	    }
 	}
 	export class Sub {
@@ -279,6 +301,8 @@ export namespace project {
 	    x: number;
 	    y: number;
 	    z: number;
+	    aimYawDeg?: number;
+	    aimTiltDeg?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Speaker(source);
@@ -290,6 +314,8 @@ export namespace project {
 	        this.x = source["x"];
 	        this.y = source["y"];
 	        this.z = source["z"];
+	        this.aimYawDeg = source["aimYawDeg"];
+	        this.aimTiltDeg = source["aimTiltDeg"];
 	    }
 	}
 	export class Venue {
@@ -440,6 +466,9 @@ export namespace venue {
 	    name: string;
 	    widthM: number;
 	    depthM: number;
+	    heightM: number;
+	    wallMaterial: string;
+	    audienceDensity: number;
 	    speakers: project.Speaker[];
 	    subs: project.Speaker[];
 	    reverb: project.Reverb;
@@ -457,6 +486,9 @@ export namespace venue {
 	        this.name = source["name"];
 	        this.widthM = source["widthM"];
 	        this.depthM = source["depthM"];
+	        this.heightM = source["heightM"];
+	        this.wallMaterial = source["wallMaterial"];
+	        this.audienceDensity = source["audienceDensity"];
 	        this.speakers = this.convertValues(source["speakers"], project.Speaker);
 	        this.subs = this.convertValues(source["subs"], project.Speaker);
 	        this.reverb = this.convertValues(source["reverb"], project.Reverb);

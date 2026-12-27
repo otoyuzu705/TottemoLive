@@ -262,7 +262,12 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 
 	// 段のキャッシュを調べる。当たった段は、この実行の間だけ参照を持つ(終わったら返す)
 	paKey := paKeyFor(p, keys, alignDb)
+	useEarly := earlyActive(p)
 	dKey, rKey, sKey := directKeyFor(pp, paKey), reverbKeyFor(pp, paKey), paSpectrumKeyFor(paKey)
+	eKey := ""
+	if useEarly {
+		eKey = earlyKeyFor(pp, paKey)
+	}
 	var held []*spool
 	defer func() {
 		for _, s := range held {
@@ -277,6 +282,10 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 		return nil
 	}
 	paSp, dSp, rSp := lookup("pa", paKey), lookup("direct", dKey), lookup("reverb", rKey)
+	var eSp *spool
+	if useEarly {
+		eSp = lookup("early", eKey)
+	}
 	var spec paSpectrumOut
 	hitSpec := false
 	if e.analyzePA {
@@ -284,8 +293,8 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 			spec, hitSpec = v.(paSpectrumOut), true
 		}
 	}
-	needD, needR, needSpec := dSp == nil, rSp == nil, e.analyzePA && !hitSpec
-	needBus := needD || needR || needSpec
+	needD, needR, needE, needSpec := dSp == nil, rSp == nil, useEarly && eSp == nil, e.analyzePA && !hitSpec
+	needBus := needD || needR || needE || needSpec
 
 	ir, err := reverbIR(ctx, pp)
 	if err != nil {
@@ -294,22 +303,26 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	// 残響は直接音より先に届かない: 最初に届く音(いちばん近いメインスピーカーの直接音)から残響が始まる。
 	// プリディレイはそこからの遅れになる
 	revDelay := firstArrivalSamples(p)
+	tailLen := revDelay + len(ir[0])
+	if useEarly {
+		tailLen = max(tailLen, earlyMaxTail(pp))
+	}
 
 	// 曲の長さは、キャッシュに当たった段のメタから分かる。無ければ、バスを最後まで読んで分かる
 	songLen, known := 0, false
-	for _, s := range []*spool{paSp, dSp, rSp} {
+	for _, s := range []*spool{paSp, dSp, rSp, eSp} {
 		if s != nil {
 			songLen, known = s.meta.SongLen, true
 		}
 	}
-	outLen := songLen + revDelay + len(ir[0])
+	outLen := songLen + tailLen
 
 	// バスの入力
 	var busR busReader
 	var live *liveBus
 	expected := songLen
 	var paw *spoolWriter
-	writers := make([]*spoolWriter, 4) // [0]=ミックス [1]=PA [2]=直接音 [3]=残響。失敗・中断・途中の失敗のときは、書きかけを消す
+	writers := make([]*spoolWriter, 5) // [0]=ミックス [1]=PA [2]=直接音 [3]=残響 [4]=初期反射。失敗・中断時は書きかけを消す
 	defer func() {
 		for _, w := range writers {
 			if w != nil {
@@ -358,11 +371,12 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 		}
 	}()
 
-	// 直接音・残響の処理器と、当たった段のスプールの読み出し
+	// 直接音・初期反射・残響の処理器と、当たった段のスプールの読み出し
 	var dproc *directProc
+	var eproc *earlyProc
 	var rproc *reverbProc
-	var dw, rw *spoolWriter
-	var dsrc, rsrc mixSrc
+	var dw, ew, rw *spoolWriter
+	var dsrc, esrc, rsrc mixSrc
 	if needD {
 		dproc = newDirectProc(pp)
 		dsrc = dproc.out
@@ -376,6 +390,22 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 		m := &spoolMixSrc{s: dSp}
 		defer m.close()
 		dsrc = m
+	}
+	if useEarly {
+		if needE {
+			eproc = newEarlyProc(pp)
+			esrc = eproc.out
+			if e.cache != nil {
+				if ew, err = newSpoolWriter(dir, 2); err != nil {
+					return nil, err
+				}
+				writers[4] = ew
+			}
+		} else {
+			m := &spoolMixSrc{s: eSp}
+			defer m.close()
+			esrc = m
+		}
 	}
 	if needR {
 		rproc = newReverbProc(pp, ir)
@@ -396,7 +426,7 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	if needSpec {
 		an = analysis.NewAnalyzer(sampleRate)
 	}
-	dtee, rtee := &queueTee{w: dw}, &queueTee{w: rw}
+	dtee, etee, rtee := &queueTee{w: dw}, &queueTee{w: ew}, &queueTee{w: rw}
 
 	mw, err := newSpoolWriter(dir, 2)
 	if err != nil {
@@ -417,7 +447,7 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 
 	mixMeter := dsp.NewLoudnessMeter(sampleRate, 2)
 	prog.report(StageProcess, 0)
-	mx := &mixer{g: mixGainsFor(p, pp.pr), revDelay: revDelay, d: dsrc, r: rsrc}
+	mx := &mixer{g: mixGainsFor(p, pp.pr), revDelay: revDelay, d: dsrc, e: esrc, r: rsrc}
 	mx.emit = func(buf [][]float32) error {
 		mixMeter.Write(buf)
 		if !needBus && outLen > 0 { // バスを読まないときの進捗は、ミックスの進み具合
@@ -429,13 +459,13 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	if known {
 		limit = outLen
 	}
-	srcErr := func() error { return errors.Join(spoolErr(dsrc), spoolErr(rsrc)) }
+	srcErr := func() error { return errors.Join(spoolErr(dsrc), spoolErr(esrc), spoolErr(rsrc)) }
 
 	if needBus {
 		// バスの読み出し(デコード + PA。またはPA段のスプール)は、1つ先のチャンクを先読みして、
-		// 今のチャンクの 直接音・残響・スペクトラム の処理と重ねる(2段のパイプライン)。
+		// 今のチャンクの 直接音・初期反射・残響・スペクトラム の処理と重ねる(2段のパイプライン)。
 		// バスの置き場は2面で交互に使い、先読みは「いま処理しているのと別の面」に書く。
-		// 直接音・残響・スペクトラムは、バスを Push の間だけ読む(Push が返った後は触らない)ので、
+		// 直接音・初期反射・残響・スペクトラムは、バスを Push の間だけ読む(Push が返った後は触らない)ので、
 		// 次の次のチャンクが同じ面を上書きしてよい。先読みは常に1つだけ(1回の要求に1回の応答)で、
 		// バスのメーター・PAのスプールへの書き込みは、このゴルーチン(メイン)がチャンクの順に行う。
 		var bufs [2][][]float32
@@ -483,6 +513,10 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 				wg.Add(1)
 				go func() { defer wg.Done(); dproc.Push(bus) }()
 			}
+			if needE {
+				wg.Add(1)
+				go func() { defer wg.Done(); eproc.Push(bus) }()
+			}
 			if needR {
 				wg.Add(1)
 				go func() { defer wg.Done(); rproc.Push(bus) }()
@@ -499,6 +533,9 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 			wg.Wait()
 			if aerr == nil && needD {
 				aerr = dtee.flush(dproc.out)
+			}
+			if aerr == nil && needE {
+				aerr = etee.flush(eproc.out)
 			}
 			if aerr == nil && needR {
 				aerr = rtee.flush(rproc.out)
@@ -520,7 +557,7 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 			return abort(fmt.Errorf("render: キャッシュの長さ(%d)と音源の長さ(%d)が合いません", songLen, frames))
 		}
 		songLen = frames
-		outLen = songLen + revDelay + len(ir[0])
+		outLen = songLen + tailLen
 		limit = outLen
 	}
 
@@ -530,6 +567,10 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 		wg.Add(1)
 		go func() { defer wg.Done(); dproc.Flush() }()
 	}
+	if needE {
+		wg.Add(1)
+		go func() { defer wg.Done(); eproc.Flush() }()
+	}
 	if needR {
 		wg.Add(1)
 		go func() { defer wg.Done(); rproc.Flush() }()
@@ -538,6 +579,9 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	var ferr error
 	if needD {
 		ferr = dtee.flush(dproc.out)
+	}
+	if ferr == nil && needE {
+		ferr = etee.flush(eproc.out)
 	}
 	if ferr == nil && needR {
 		ferr = rtee.flush(rproc.out)
@@ -590,6 +634,9 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	}
 	if cerr == nil {
 		cerr = commit(3, "reverb", rKey, spoolMeta{SongLen: songLen})
+	}
+	if cerr == nil && ew != nil {
+		cerr = commit(4, "early", eKey, spoolMeta{SongLen: songLen})
 	}
 	if cerr != nil {
 		return abort(cerr)

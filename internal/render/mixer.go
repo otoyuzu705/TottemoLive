@@ -14,16 +14,17 @@ import (
 // mixBlock は、ミックスが1回に処理するフレーム数。
 const mixBlock = 65536
 
-// mixer は直接音・残響を、それぞれのゲインで足す。
-// out[j] = direct[j]·gd + reverb[j-revDelay]·gr(残響は、リスナーに最初の音が届く時刻 revDelay から始まる)。
-// 加算の順序は、直接音 × gd が先で、残響 × gr を後から足す。
+// mixer は直接音・初期反射(任意)・後期残響を、それぞれのゲインで足す。
+// out[j] = direct[j]·gd + early[j]·ge + reverb[j-revDelay]·gr(残響は、リスナーに最初の音が届く時刻 revDelay から始まる)。
+// 加算の順序は、直接音 × gd → 初期反射 × ge → 後期残響 × gr。
 type mixer struct {
 	g        mixGains
 	revDelay int
 	pos      int // 次に出力するフレームの位置
-	d, r     mixSrc
+	d, e, r  mixSrc
 	emit     func(buf [][]float32) error
 	buf      [][]float32
+	ebuf     [][]float32
 	rbuf     [][]float32
 }
 
@@ -32,10 +33,14 @@ type mixer struct {
 func (m *mixer) drain(limit int) error {
 	if m.buf == nil {
 		m.buf = [][]float32{make([]float32, mixBlock), make([]float32, mixBlock)}
+		m.ebuf = [][]float32{make([]float32, mixBlock), make([]float32, mixBlock)}
 		m.rbuf = [][]float32{make([]float32, mixBlock), make([]float32, mixBlock)}
 	}
 	for m.pos < limit {
 		n := min(limit-m.pos, mixBlock, m.d.availFrom(m.pos))
+		if m.e != nil {
+			n = min(n, m.e.availFrom(m.pos))
+		}
 		rpos := m.pos - m.revDelay
 		if ra := m.r.availFrom(max(rpos, 0)); ra != math.MaxInt { // 残響は rpos から n 個ぶん必要
 			n = min(n, ra+max(-rpos, 0))
@@ -48,6 +53,15 @@ func (m *mixer) drain(limit int) error {
 		for c := range out {
 			for i := range out[c] {
 				out[c][i] *= m.g.direct
+			}
+		}
+		if m.e != nil && m.g.early != 0 {
+			eb := [][]float32{m.ebuf[0][:n], m.ebuf[1][:n]}
+			m.e.readAt(m.pos, eb)
+			for c := range out {
+				for i := range out[c] {
+					out[c][i] += eb[c][i] * m.g.early
+				}
 			}
 		}
 		rb := [][]float32{m.rbuf[0][:n], m.rbuf[1][:n]}
@@ -64,6 +78,11 @@ func (m *mixer) drain(limit int) error {
 		if q, ok := m.d.(interface{ discardBefore(int) }); ok {
 			q.discardBefore(m.pos)
 		}
+		if m.e != nil {
+			if q, ok := m.e.(interface{ discardBefore(int) }); ok {
+				q.discardBefore(m.pos)
+			}
+		}
 		if q, ok := m.r.(interface{ discardBefore(int) }); ok {
 			q.discardBefore(m.pos - m.revDelay)
 		}
@@ -73,14 +92,26 @@ func (m *mixer) drain(limit int) error {
 
 // mix は直接音・残響を、それぞれのゲインで足す。長さは直接音と同じ(残響の、それより後ろは捨てる)。mixer に全体を渡す包み。
 func mix(g mixGains, direct, reverb [][]float32, reverbDelay int) [][]float32 {
+	return mixAll(g, direct, nil, reverb, reverbDelay)
+}
+
+// mixAll は直接音・初期反射(nil可)・後期残響を、それぞれのゲインで足す。
+func mixAll(g mixGains, direct, early, reverb [][]float32, reverbDelay int) [][]float32 {
 	dq, rq := newFrameQueue(2), newFrameQueue(2)
 	dq.push(direct)
 	dq.end()
 	rq.push(reverb)
 	rq.end()
+	var eq mixSrc
+	if early != nil {
+		q := newFrameQueue(2)
+		q.push(early)
+		q.end()
+		eq = q
+	}
 	n := len(direct[0])
 	out := [][]float32{make([]float32, 0, n), make([]float32, 0, n)}
-	m := &mixer{g: g, revDelay: reverbDelay, d: dq, r: rq, emit: func(buf [][]float32) error {
+	m := &mixer{g: g, revDelay: reverbDelay, d: dq, e: eq, r: rq, emit: func(buf [][]float32) error {
 		for c := range out {
 			out[c] = append(out[c], buf[c]...)
 		}

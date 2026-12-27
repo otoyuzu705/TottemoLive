@@ -3,6 +3,7 @@ package project_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -166,6 +167,87 @@ func TestPresetStore(t *testing.T) {
 		if s.Save(bad, mine) == nil || project.ValidatePresetName(bad) == nil {
 			t.Errorf("bad name accepted: %q", bad)
 		}
+	}
+}
+
+// 音作りプリセット適用時は、天井高・壁材質・観客密度を常に今のプロジェクトの値のまま維持する。
+// 旧ユーザープリセットは omni・earlyMix=0、同梱プリセットは新規既定値を使う。
+func TestPresetPreservesRoomAndHandlesLegacyUser(t *testing.T) {
+	shipped := fstest.MapFS{
+		"標準.json": {Data: []byte(`{"pa":{"lowCutHz":35},"spatial":{"hrirSet":"brown-duda","distanceRolloff":0.55},"reverb":{"mix":0.31,"preDelayMs":25,"decayScale":1,"highDampHz":9700}}`)},
+	}
+	userDir := filepath.Join(t.TempDir(), "presets")
+	s := &project.PresetStore{UserDir: userDir, Shipped: shipped}
+
+	// 同梱プリセットは新規既定値(earlyMix=0.5, paDirectivity=omni)を使う
+	std, err := s.Load("標準")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if std.Spatial.PaDirectivity != "omni" || std.Reverb.EarlyMix != 0.5 || std.Reverb.EarlyOrder != 2 {
+		t.Errorf("shipped preset should use new defaults: spatial=%+v reverb=%+v", std.Spatial, std.Reverb)
+	}
+
+	// クラブ・野外それぞれの部屋属性は、同梱プリセットを適用しても維持される
+	club := project.New()
+	club.Reverb.CeilingHeightM, club.Reverb.WallMaterial, club.Reverb.AudienceDensity = 3.5, "concrete", 0.7
+	gotClub := club.ApplySoundPreset(std)
+	if gotClub.Reverb.CeilingHeightM != 3.5 || gotClub.Reverb.WallMaterial != "concrete" || gotClub.Reverb.AudienceDensity != 0.7 {
+		t.Errorf("club room overwritten by shipped preset: %+v", gotClub.Reverb)
+	}
+	if gotClub.Reverb.Mix != 0.31 || gotClub.Reverb.EarlyMix != 0.5 {
+		t.Errorf("shipped preset sound fields not applied to club: %+v", gotClub.Reverb)
+	}
+
+	outdoor := project.New()
+	outdoor.Reverb.CeilingHeightM, outdoor.Reverb.WallMaterial, outdoor.Reverb.AudienceDensity = 0, "outdoor", 0.6
+	gotOut := outdoor.ApplySoundPreset(std)
+	if gotOut.Reverb.CeilingHeightM != 0 || gotOut.Reverb.WallMaterial != "outdoor" || gotOut.Reverb.AudienceDensity != 0.6 {
+		t.Errorf("outdoor room overwritten by shipped preset: %+v", gotOut.Reverb)
+	}
+
+	// 新しい版で保存されたユーザープリセット(別の会場の部屋属性を持つ)でも、適用先の部屋属性を維持する
+	newUser := project.ExtractSoundPreset(project.New())
+	newUser.PA.Drive = 0.75
+	newUser.Spatial.PaDirectivity = "horn"
+	newUser.Reverb.EarlyMix = 0.35
+	newUser.Reverb.CeilingHeightM, newUser.Reverb.WallMaterial, newUser.Reverb.AudienceDensity = 50, "membrane", 0.9
+	if err := s.Save("新ユーザー", newUser); err != nil {
+		t.Fatal(err)
+	}
+	loadedNew, err := s.Load("新ユーザー")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedNew.Spatial.PaDirectivity != "horn" || loadedNew.Reverb.EarlyMix != 0.35 {
+		t.Errorf("new user preset lost explicit Phase1/2 values: spatial=%+v reverb=%+v", loadedNew.Spatial, loadedNew.Reverb)
+	}
+	appliedNew := club.ApplySoundPreset(loadedNew)
+	if appliedNew.Reverb.CeilingHeightM != 3.5 || appliedNew.Reverb.WallMaterial != "concrete" || appliedNew.Reverb.AudienceDensity != 0.7 {
+		t.Errorf("club room overwritten by new user preset: %+v", appliedNew.Reverb)
+	}
+	if appliedNew.PA.Drive != 0.75 || appliedNew.Spatial.PaDirectivity != "horn" || appliedNew.Reverb.EarlyMix != 0.35 {
+		t.Errorf("new user preset sound fields not applied: pa=%+v sp=%+v rv=%+v", appliedNew.PA, appliedNew.Spatial, appliedNew.Reverb)
+	}
+
+	// 旧ユーザープリセット(Phase1/2 の項目なし)は omni・earlyMix=0 で読み込まれ、部屋属性は維持する
+	oldUserJSON := []byte(`{"pa":{"lowCutHz":50},"spatial":{"hrirSet":"brown-duda","distanceRolloff":1,"airAbsorption":1,"directLevelDb":0},"reverb":{"mix":0.4,"preDelayMs":30,"decayScale":1,"highDampHz":7000}}`)
+	if err := os.WriteFile(filepath.Join(userDir, "旧ユーザー.json"), oldUserJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedOld, err := s.Load("旧ユーザー")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedOld.Spatial.PaDirectivity != "omni" || loadedOld.Reverb.EarlyMix != 0 {
+		t.Errorf("legacy user preset should load as omni / earlyMix=0: spatial=%+v reverb=%+v", loadedOld.Spatial, loadedOld.Reverb)
+	}
+	appliedOld := outdoor.ApplySoundPreset(loadedOld)
+	if appliedOld.Reverb.CeilingHeightM != 0 || appliedOld.Reverb.WallMaterial != "outdoor" || appliedOld.Reverb.AudienceDensity != 0.6 {
+		t.Errorf("outdoor room overwritten by legacy user preset: %+v", appliedOld.Reverb)
+	}
+	if appliedOld.Spatial.PaDirectivity != "omni" || appliedOld.Reverb.EarlyMix != 0 || appliedOld.PA.LowCutHz != 50 {
+		t.Errorf("legacy user preset values not applied: pa=%+v sp=%+v rv=%+v", appliedOld.PA, appliedOld.Spatial, appliedOld.Reverb)
 	}
 }
 

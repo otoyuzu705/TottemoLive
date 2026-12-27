@@ -14,7 +14,22 @@
   }
 
   // 選択肢の内部の値(JSONの値)と表示名が違うもの
-  const OPTION_LABELS: Record<string, string> = { off: 'オフ', on: 'オン' }
+  const OPTION_LABELS: Record<string, string> = {
+    off: 'オフ',
+    on: 'オン',
+    synthetic: '合成 (synthetic)',
+    'brown-duda': '球形頭部 (Brown–Duda)',
+    kemar: '実測 (MIT KEMAR)',
+    omni: '無指向',
+    horn: 'ホーン',
+    'line-array': 'ラインアレイ',
+    concrete: 'コンクリート',
+    wood: '木材',
+    curtain: '吸音幕',
+    carpet: '吸音材・カーペット',
+    membrane: '膜天井',
+    outdoor: '野外(開放)',
+  }
 
   let showAdvanced = $state(false)
   let collapsed = $state<Record<string, boolean>>({})
@@ -66,10 +81,6 @@
   function onNumber(spec: params.ParamSpec, text: string) {
     const x = parseFloat(text)
     if (Number.isFinite(x)) set(spec, snap(clamp(x, spec.min, spec.max), spec))
-  }
-
-  function reroll(spec: params.ParamSpec) {
-    set(spec, Math.floor(Math.random() * (spec.max + 1)))
   }
 
   const selectedInfo = $derived(app.presets.find((p) => p.name === selectedPreset))
@@ -135,8 +146,25 @@
                     {#each spec.options as o (o)}<option value={o}>{OPTION_LABELS[o] ?? o}</option>{/each}
                   </select>
                 {:else if spec.kind === 'int'}
-                  <input type="number" min={spec.min} max={spec.max} step={spec.step} value={v as number} onchange={(e) => onNumber(spec, e.currentTarget.value)} />
-                  <button onclick={() => reroll(spec)} title="乱数シードを変えて配置を引き直す">配置を引き直す</button>
+                  <input
+                    type="range"
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    value={v as number}
+                    oninput={(e) => set(spec, Math.round(parseFloat(e.currentTarget.value)))}
+                    aria-label={spec.label}
+                  />
+                  <input
+                    type="number"
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    value={v as number}
+                    onchange={(e) => onNumber(spec, e.currentTarget.value)}
+                    style="width:6ch"
+                  />
+                  <span class="unit">{spec.unit}</span>
                 {:else}
                   <input
                     type="range"
