@@ -217,6 +217,65 @@ export function buildHeatmapKey(
   ])
 }
 
+export interface HeatmapVenueShape {
+  presetId: string
+  widthM: number
+  depthM: number
+}
+
+export interface HeatmapSnapshot {
+  key: string
+  presetId: string
+  values: number[]
+  cols: number
+  rows: number
+  widthM: number
+  depthM: number
+  url: string
+}
+
+export function isSameHeatmapVenue(
+  snap: Pick<HeatmapSnapshot, 'presetId' | 'widthM' | 'depthM'> | null | undefined,
+  venue: HeatmapVenueShape | null | undefined,
+): boolean {
+  if (!snap || !venue) return false
+  return snap.presetId === venue.presetId && snap.widthM === venue.widthM && snap.depthM === venue.depthM
+}
+
+/**
+ * 描画用の分布と数値表示用の最新分布を分離する。
+ * - 無効化・利用不可・エラー時はどちらも消去する。
+ * - 同じ会場形状のときのみ更新前の分布を薄く残し(stale=true)、数値表示用(fresh)は null にする。
+ * - 会場形状が異なる場合は旧分布を保持せず消去する。
+ */
+export function resolveHeatmapDisplay<T extends HeatmapSnapshot>(
+  data: T | null,
+  opts: {
+    enabled: boolean
+    unavailableReason: string
+    error: string
+    currentKey: string
+    venue: HeatmapVenueShape | null | undefined
+  },
+): {
+  visible: T | null
+  fresh: T | null
+  stale: boolean
+} {
+  if (!opts.enabled || opts.unavailableReason || opts.error || !opts.currentKey || !data) {
+    return { visible: null, fresh: null, stale: false }
+  }
+  if (!isSameHeatmapVenue(data, opts.venue)) {
+    return { visible: null, fresh: null, stale: false }
+  }
+  const isFresh = data.key === opts.currentKey
+  return {
+    visible: data,
+    fresh: isFresh ? data : null,
+    stale: !isFresh,
+  }
+}
+
 export interface TimerScheduler {
   set(fn: () => void, ms: number): ReturnType<typeof setTimeout>
   clear(id: ReturnType<typeof setTimeout>): void

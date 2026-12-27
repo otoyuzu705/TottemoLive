@@ -32,8 +32,12 @@
     heatmapCssGradient,
     heatmapGridSize,
     heatmapZeroPercent,
+    isSameHeatmapVenue,
     parseHeatmapHz,
+    resolveHeatmapDisplay,
     sampleHeatmapDb,
+    type HeatmapSnapshot,
+    type HeatmapVenueShape,
   } from './subHeatmap'
   import type { project } from '../../wailsjs/go/models'
 
@@ -68,15 +72,7 @@
   let heatmapHz = $state(loadHeatmapHz())
   let heatmapLoading = $state(false)
   let heatmapError = $state('')
-  let heatmapData = $state<{
-    key: string
-    values: number[]
-    cols: number
-    rows: number
-    widthM: number
-    depthM: number
-    url: string
-  } | null>(null)
+  let heatmapData = $state<HeatmapSnapshot | null>(null)
 
   const legendGradient = heatmapCssGradient()
   const legendZeroPct = heatmapZeroPercent()
@@ -147,6 +143,7 @@
 
   type HeatmapReq = {
     key: string
+    presetId: string
     proj: project.Project
     hz: number
     cols: number
@@ -175,6 +172,7 @@
         const url = renderHeatmapUrl(values, req.cols, req.rows, req.widthM, req.depthM)
         heatmapData = {
           key: req.key,
+          presetId: req.presetId,
           values,
           cols: req.cols,
           rows: req.rows,
@@ -190,6 +188,10 @@
         heatmapError = err instanceof Error ? err.message : String(err)
       },
     },
+  )
+
+  const heatmapVenue = $derived<HeatmapVenueShape | null>(
+    preset ? { presetId: preset.id, widthM: preset.widthM, depthM: preset.depthM } : null,
   )
 
   const heatmapKey = $derived.by(() => {
@@ -208,16 +210,26 @@
     }
     const p = untrack(() => app.proj)
     const pr = untrack(() => preset)
-    if (!p || !pr) return
-    if (untrack(() => heatmapData?.key) !== heatmapKey) {
-      heatmapData = null
+    const venue = untrack(() => heatmapVenue)
+    if (!p || !pr || !venue) return
+    const cur = untrack(() => heatmapData)
+    if (cur && cur.key === heatmapKey && isSameHeatmapVenue(cur, venue)) {
+      heatmapCtrl.cancel()
       heatmapError = ''
-      heatmapLoading = true
+      heatmapLoading = false
+      return
     }
+    // 同じ会場形状なら更新完了まで旧分布を薄く残し、別形状なら即消去する
+    if (cur && !isSameHeatmapVenue(cur, venue)) {
+      heatmapData = null
+    }
+    heatmapError = ''
+    heatmapLoading = true
     const { cols, rows } = heatmapGridSize(pr.widthM, pr.depthM)
     const snapProj = untrack(() => $state.snapshot(p) as project.Project)
     heatmapCtrl.schedule({
       key: heatmapKey,
+      presetId: venue.presetId,
       proj: snapProj,
       hz: heatmapHz,
       cols,
@@ -231,26 +243,24 @@
     heatmapCtrl.cancel()
   })
 
-  const activeHeatmap = $derived(
-    heatmapOn &&
-      !heatmapUnavailableReason &&
-      heatmapData &&
-      heatmapData.key === heatmapKey &&
-      preset &&
-      heatmapData.widthM === preset.widthM &&
-      heatmapData.depthM === preset.depthM
-      ? heatmapData
-      : null,
+  const heatmapDisplay = $derived(
+    resolveHeatmapDisplay(heatmapData, {
+      enabled: heatmapOn,
+      unavailableReason: heatmapUnavailableReason,
+      error: heatmapError,
+      currentKey: heatmapKey,
+      venue: heatmapVenue,
+    }),
   )
 
   const listenerRelDb = $derived(
-    activeHeatmap && app.proj
+    heatmapDisplay.fresh && app.proj
       ? sampleHeatmapDb(
-          activeHeatmap.values,
-          activeHeatmap.cols,
-          activeHeatmap.rows,
-          activeHeatmap.widthM,
-          activeHeatmap.depthM,
+          heatmapDisplay.fresh.values,
+          heatmapDisplay.fresh.cols,
+          heatmapDisplay.fresh.rows,
+          heatmapDisplay.fresh.widthM,
+          heatmapDisplay.fresh.depthM,
           app.proj.listener.x,
           app.proj.listener.y,
         )
@@ -563,15 +573,16 @@
         onpointercancel={end}
       >
         <rect x={-preset.widthM / 2} y={0} width={preset.widthM} height={preset.depthM} class="floor" />
-        {#if activeHeatmap?.url}
+        {#if heatmapDisplay.visible?.url}
           <image
-            href={activeHeatmap.url}
+            href={heatmapDisplay.visible.url}
             x={-preset.widthM / 2}
             y={0}
             width={preset.widthM}
             height={preset.depthM}
             preserveAspectRatio="none"
             class="heatmap"
+            class:stale={heatmapDisplay.stale}
             aria-hidden="true"
           />
         {/if}
@@ -856,7 +867,8 @@
   .side { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
   .floor { fill: var(--panel-2); stroke: var(--line); stroke-width: 0.3; }
-  .heatmap { pointer-events: none; }
+  .heatmap { pointer-events: none; transition: opacity 120ms ease; }
+  .heatmap.stale { opacity: 0.35; }
   .stage { fill: #3a3f4d; stroke: var(--muted); stroke-width: 0.2; }
   .label { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
   .cone { fill: #6ea8fe18; stroke: #6ea8fe55; stroke-width: 0.15; pointer-events: none; }

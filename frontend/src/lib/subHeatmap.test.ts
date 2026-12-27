@@ -8,9 +8,12 @@ import {
   heatmapCssGradient,
   heatmapGridSize,
   heatmapZeroPercent,
+  isSameHeatmapVenue,
   parseHeatmapHz,
+  resolveHeatmapDisplay,
   sampleHeatmapDb,
   type HeatmapProjectLike,
+  type HeatmapSnapshot,
 } from './subHeatmap.ts'
 
 test('heatmapColor maps low dB to cool blue and high dB to warm red smoothly', () => {
@@ -343,4 +346,93 @@ test('createDebouncedLatest coalesces calls, discards stale responses, and stops
   await new Promise((r) => setTimeout(r, 0))
   assert.deepEqual(results, ['res-c'])
   assert.equal(started.length, 3)
+})
+
+test('resolveHeatmapDisplay keeps dimmed snapshot only for same venue shape, hides stale numbers, and clears on disable/error', () => {
+  const snap: HeatmapSnapshot = {
+    key: 'k1',
+    presetId: 'arena',
+    values: [0, -3, -6, -9],
+    cols: 2,
+    rows: 2,
+    widthM: 80,
+    depthM: 70,
+    url: 'data:image/png;base64,aaa',
+  }
+  const arenaVenue = { presetId: 'arena', widthM: 80, depthM: 70 }
+
+  // Same key & venue -> fresh visible, not stale
+  const fresh = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: '',
+    error: '',
+    currentKey: 'k1',
+    venue: arenaVenue,
+  })
+  assert.equal(fresh.visible, snap)
+  assert.equal(fresh.fresh, snap)
+  assert.equal(fresh.stale, false)
+
+  // Dragging sub (key changed, same venue shape) -> old distribution kept dimmed, fresh/numeric hidden
+  const dragging = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: '',
+    error: '',
+    currentKey: 'k2',
+    venue: arenaVenue,
+  })
+  assert.equal(dragging.visible, snap)
+  assert.equal(dragging.fresh, null)
+  assert.equal(dragging.stale, true)
+
+  // Venue preset changed -> cleared immediately
+  assert.equal(isSameHeatmapVenue(snap, { presetId: 'club', widthM: 8, depthM: 10 }), false)
+  const diffPreset = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: '',
+    error: '',
+    currentKey: 'k2',
+    venue: { presetId: 'club', widthM: 8, depthM: 10 },
+  })
+  assert.deepEqual(diffPreset, { visible: null, fresh: null, stale: false })
+
+  // Same preset id but changed dimensions -> cleared immediately
+  const diffDims = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: '',
+    error: '',
+    currentKey: 'k2',
+    venue: { presetId: 'arena', widthM: 60, depthM: 70 },
+  })
+  assert.deepEqual(diffDims, { visible: null, fresh: null, stale: false })
+
+  // Disabled -> cleared
+  const disabled = resolveHeatmapDisplay(snap, {
+    enabled: false,
+    unavailableReason: '',
+    error: '',
+    currentKey: 'k1',
+    venue: arenaVenue,
+  })
+  assert.deepEqual(disabled, { visible: null, fresh: null, stale: false })
+
+  // Unavailable (sub off / 0 subs) -> cleared
+  const unavailable = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: 'サブがオフのため分布を表示できません',
+    error: '',
+    currentKey: '',
+    venue: arenaVenue,
+  })
+  assert.deepEqual(unavailable, { visible: null, fresh: null, stale: false })
+
+  // Error -> cleared
+  const errored = resolveHeatmapDisplay(snap, {
+    enabled: true,
+    unavailableReason: '',
+    error: 'failed',
+    currentKey: 'k2',
+    venue: arenaVenue,
+  })
+  assert.deepEqual(errored, { visible: null, fresh: null, stale: false })
 })
