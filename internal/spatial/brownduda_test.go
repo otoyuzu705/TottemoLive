@@ -92,10 +92,11 @@ func TestBrownDudaGeometry(t *testing.T) {
 	}
 }
 
-// 192タップで打ち切った尾が十分小さい。合成は強さ 1.5 で反対側の耳のカットオフが 1 kHz 未満まで下がり、
+// 合成2種(synthetic, brown-duda)について、192タップで打ち切った尾が十分小さい。
+// 合成は強さ 1.5 で反対側の耳のカットオフが 1 kHz 未満まで下がり、
 // 尾が最大 4e-5(−88 dB)になる(聞こえない大きさなので、そのぶんだけ許す)。
 func TestHRIRTail(t *testing.T) {
-	for _, name := range SetNames() {
+	for _, name := range []string{SyntheticName, BrownDudaName} {
 		for _, s := range []float64{0, 0.5, 1, 1.5} {
 			limit := 1e-8
 			if name == SyntheticName && s > 1 {
@@ -119,7 +120,7 @@ func TestHRIRTail(t *testing.T) {
 }
 
 func TestHRIRQuantizedCache(t *testing.T) {
-	for _, name := range SetNames() {
+	for _, name := range []string{SyntheticName, BrownDudaName} {
 		set := mustSet(t, name, 1)
 		a, b := set.Lookup(92, 3), set.Lookup(90, 0)
 		if &a.L[0] != &b.L[0] {

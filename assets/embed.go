@@ -10,6 +10,14 @@ import (
 //go:embed presets/*.json
 var presets embed.FS
 
+//go:embed hrir/compact.zip
+var kemarCompactZip []byte
+
+// KemarCompactZip は同梱の MIT KEMAR compact.zip のバイト列を返す。
+func KemarCompactZip() []byte {
+	return kemarCompactZip
+}
+
 // ShippedPresets は出荷時の音作りプリセット(ルート直下に *.json)。
 func ShippedPresets() fs.FS {
 	sub, err := fs.Sub(presets, "presets")
