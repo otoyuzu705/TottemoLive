@@ -55,6 +55,38 @@ func TestApply(t *testing.T) {
 	}
 }
 
+func TestApplyPreservesSubModelAndResetsAlignment(t *testing.T) {
+	for _, model := range []string{project.SubModelPhysical, project.SubModelClassic} {
+		p := project.New()
+		p.Sub.Model = model
+		p.Sub.Alignment = project.SubAlignManual
+		p.Venue.Subs = []project.Speaker{
+			{ID: "SubLF", X: -2, Y: 1.5, Z: 0.3},
+			{ID: "SubLR", X: -2, Y: 0.5, Z: 0.3, SubDelayMs: 2.9, SubPolarity: project.SubPolarityInverted},
+		}
+		origSubs := append([]project.Speaker(nil), p.Venue.Subs...)
+
+		for _, pr := range List() {
+			q, err := Apply(p, pr.ID)
+			if err != nil {
+				t.Fatalf("model=%s venue=%s: %v", model, pr.ID, err)
+			}
+			if q.Sub.Model != model {
+				t.Errorf("model=%s venue=%s: sub.model got %q, want %q", model, pr.ID, q.Sub.Model, model)
+			}
+			if q.Sub.Alignment != project.SubAlignFOH {
+				t.Errorf("model=%s venue=%s: sub.alignment got %q, want %q", model, pr.ID, q.Sub.Alignment, project.SubAlignFOH)
+			}
+			if !reflect.DeepEqual(q.Venue.Subs, pr.Subs) {
+				t.Errorf("model=%s venue=%s: subs not reset to venue defaults: got %+v, want %+v", model, pr.ID, q.Venue.Subs, pr.Subs)
+			}
+		}
+		if p.Sub.Model != model || p.Sub.Alignment != project.SubAlignManual || !reflect.DeepEqual(p.Venue.Subs, origSubs) {
+			t.Errorf("model=%s: input project was modified: sub=%+v subs=%+v", model, p.Sub, p.Venue.Subs)
+		}
+	}
+}
+
 func TestBuildIR(t *testing.T) {
 	const sr = 48000
 	pr, _ := Get("hall")

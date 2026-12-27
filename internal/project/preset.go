@@ -30,12 +30,14 @@ func ExtractSoundPreset(p Project) SoundPreset {
 }
 
 // ApplySoundPreset はプリセットの値を反映したプロジェクトを返す(範囲に丸める)。
-// 天井高・壁の材質・観客密度は会場の属性として、常に今のプロジェクトの値を残す。
+// 天井高・壁の材質・観客密度と、サブのモデル・時間合わせは会場・配置の属性として、常に今のプロジェクトの値を残す。
 func (p Project) ApplySoundPreset(sp SoundPreset) Project {
 	p = p.Clone()
 	ceil, mat, density := p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity
+	subModel, subAlign := p.Sub.Model, p.Sub.Alignment
 	p.PA, p.Sub, p.Spatial, p.Reverb, p.Output = sp.PA, sp.Sub, sp.Spatial, sp.Reverb, sp.Output
 	p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity = ceil, mat, density
+	p.Sub.Model, p.Sub.Alignment = subModel, subAlign
 	p.Normalize()
 	return p
 }
