@@ -19,6 +19,9 @@ const (
 	// ホーン/キャビネットが無指向から指向性へ遷移する中心周波数(Hz)。
 	hornHorizTransHz = 350.0
 	hornVertTransHz  = 450.0
+	// dirTaps は指向性を含む線形位相FIRのタップ数。
+	// 最大のHRIR長(synthetic / brown-duda の 192 タップ)と畳み込んでも 512 以下に収まる最大の奇数(192 + 321 - 1 = 512)。
+	dirTaps = 321
 )
 
 // SpeakerAim はスピーカーの向き(度)。
@@ -91,48 +94,60 @@ func hornAxisGain(f, thetaRad, halfRad, transHz float64) float64 {
 }
 
 // arrayVertFactor は簡易ラインアレイの垂直方向の振幅係数(正面=1.0)。
-// 高域での不自然な深い櫛歯ノッチを抑えるため、近傍3周波数(±1/12オクターブ)のRMSで滑らかにする。
+// 近傍場の干渉・グレーティングローブや櫛歯ノッチを出さない滑らかな扇形モデル:
+//   - ±splay/2 の内側はおおむね平坦(1.0)
+//   - 外側は、全長 L(および湾曲時のフレネル実効長 L_eff)と素子数 n・単一素子の垂直角 halfV から決まる
+//     -6 dB 半角 halfEdge で滑らかに減衰する
+//   - 低域は単一ホーンと同じく hornVertTransHz 付近で無指向へ近づく
 func arrayVertFactor(f, vRad float64, p DirectivityParams, halfV float64) float64 {
 	n := p.ArrayElements
 	if n <= 1 || p.ArrayLengthM <= 0 {
 		return hornAxisGain(f, vRad, halfV, hornVertTransHz)
 	}
-	d := p.ArrayLengthM / float64(n-1)
-	splayRad := math.Max(p.ArraySplayDeg, 0) * math.Pi / 180
-	evalAt := func(freq, ang float64) float64 {
-		k := 2 * math.Pi * freq / SpeedOfSound
-		var re, im float64
-		center := float64(n-1) / 2
-		for m := 0; m < n; m++ {
-			pos := (float64(m) - center) * d
-			// 中心を基準に対称なスプレイ角を持たせる(上段〜下段で滑らかに広がる)
-			tM := 0.0
-			if n > 1 {
-				tM = ((float64(m) - center) / float64(n-1)) * splayRad
-			}
-			w := hornAxisGain(freq, ang-tM, halfV, hornVertTransHz)
-			ph := k * pos * math.Sin(ang)
-			re += w * math.Cos(ph)
-			im += w * math.Sin(ph)
-		}
-		return math.Hypot(re, im)
+	if f <= 0 {
+		return 1.0
 	}
-	// 1/12 オクターブ刻みの3点RMS平均
-	var sumSq, refSq float64
-	for _, mult := range [3]float64{0.9438743126816935, 1.0, 1.0594630943592953} {
-		fq := f * mult
-		m := evalAt(fq, vRad)
-		r := evalAt(fq, 0)
-		if r > 1e-9 {
-			x := m / r
-			sumSq += x * x
-			refSq += 1
-		}
+	splayDeg := math.Min(math.Max(p.ArraySplayDeg, 0), 170)
+	halfSplay := splayDeg * 0.5 * math.Pi / 180
+	excess := math.Abs(vRad) - halfSplay
+	if excess <= 0 {
+		return 1.0
 	}
-	if refSq == 0 {
-		return 1
+
+	// 連続線音源の -6 dB 半角: sinc(π L sinθ / λ) = 0.5 → sinθ ≈ 0.603 λ / L。
+	// スプレイで湾曲している場合は実効開口長 L_eff = min(L, sqrt(λ * L / splayRad)) を使う
+	// (直線 splay=0 では L_eff = L となり連続的に遷移する)。
+	lambda := SpeedOfSound / f
+	effLen := p.ArrayLengthM
+	if splayRad := halfSplay * 2; splayRad > 0 {
+		effLen = math.Min(effLen, math.Sqrt(lambda*p.ArrayLengthM/splayRad))
 	}
-	return math.Min(math.Sqrt(sumSq/refSq), 1.0)
+	halfLine := math.Pi * 0.5
+	if sinHalf := 0.603 * lambda / effLen; sinHalf < 1 {
+		halfLine = math.Asin(sinHalf)
+	}
+	if halfLine > halfV {
+		halfLine = halfV
+	}
+
+	// 素子数 n が増えるほど単一素子の半角 halfV から連続線音源の半角 halfLine へ寄せる。
+	couple := float64(n-1) / float64(n)
+	halfEdge := (1-couple)*halfV + couple*halfLine
+
+	// raised-cosine の累乗で excess = halfEdge のときちょうど 0.5(-6 dB)にする。
+	// 1 - cos(x) = 2*sin^2(x/2) を使い、halfEdge が小さい場合も桁落ちしないようにする。
+	logCos := func(theta float64) float64 {
+		s := math.Sin(theta * 0.25)
+		return math.Log1p(-2 * s * s)
+	}
+	lc := logCos(excess)
+	lh := logCos(halfEdge)
+	pat := 0.0
+	if lh < 0 {
+		pat = math.Exp(-math.Ln2 * (lc / lh))
+	}
+	t := f / math.Hypot(f, hornVertTransHz)
+	return (1-t)*1.0 + t*pat
 }
 
 // DirectivityGain は周波数 f(Hz)・軸外し角 (hDeg, vDeg) での PA 指向性ゲイン(線形、directivityFloor〜1.0)。
@@ -147,6 +162,13 @@ func DirectivityGain(f, hDeg, vDeg float64, p DirectivityParams) float64 {
 	halfV := clampBeamRad(p.VertDeg)
 
 	gh := hornAxisGain(f, hRad, halfH, hornHorizTransHz)
+	// 真上・真下(±90°)では水平角が不定で 0°↔180° に跳ぶため、cos(v) で水平の寄与を弱めて連続にする。
+	cosV := math.Cos(vRad)
+	if cosV < 0 {
+		cosV = 0
+	}
+	gh = 1 - cosV*(1-gh)
+
 	var gv float64
 	if p.Mode == DirectivityLineArray && p.ArrayElements > 1 && p.ArrayLengthM > 0 {
 		gv = arrayVertFactor(f, vRad, p, halfV)
@@ -164,19 +186,20 @@ func DirectivityAttnDb(f, hDeg, vDeg float64, p DirectivityParams) float64 {
 	return -20 * math.Log10(DirectivityGain(f, hDeg, vDeg, p))
 }
 
-// DirectivityFIR は PA 指向性を表す線形位相FIR(長さ airTaps、群遅延 AirGroupDelay)。
-// 無指向("omni")のときは nil。
+// DirectivityFIR は PA 指向性を表す線形位相FIR(長さ dirTaps、群遅延 (dirTaps-1)/2)。
+// 無指向("omni")のときは nil。指向性の低域減衰をそのまま反映するため、直流正規化は行わない。
 func DirectivityFIR(hDeg, vDeg float64, p DirectivityParams, sr int) []float32 {
 	if !p.Active() {
 		return nil
 	}
-	return designAirFIR(sr, func(f float64) float64 {
+	return designFIR(sr, dirTaps, false, func(f float64) float64 {
 		return DirectivityAttnDb(f, hDeg, vDeg, p)
 	})
 }
 
-// CombineFIRs は空気吸収(＋FOH補正)と PA 指向性を1本の線形位相FIR(長さ airTaps、群遅延 AirGroupDelay)にまとめる。
-// どちらも無効なら nil(従来経路とビット一致)。
+// CombineFIRs は空気吸収(＋FOH補正)と PA 指向性を1本の線形位相FIRにまとめる。
+// どちらも無効なら nil(従来経路とビット一致)。指向性が無効なときは空気吸収FIR(長さ airTaps)とビット一致。
+// 指向性が有効なときは長さ dirTaps、直流正規化なし(群遅延 (dirTaps-1)/2)。
 // 空気吸収が無効でも指向性が有効な場合は指向性だけのFIRを返す。
 func CombineFIRs(dist, airScale float64, comp AirComp, hDeg, vDeg float64, dir DirectivityParams, sr int) []float32 {
 	airOn := dist > 0 && airScale > 0
@@ -188,7 +211,7 @@ func CombineFIRs(dist, airScale float64, comp AirComp, hDeg, vDeg float64, dir D
 		// 従来どおりの空気吸収(＋補正)FIRとビット一致
 		return AirFIRComp(dist, airScale, comp, sr)
 	}
-	return designAirFIR(sr, func(f float64) float64 {
+	return designFIR(sr, dirTaps, false, func(f float64) float64 {
 		attn := 0.0
 		if airOn {
 			attn = math.Min(airScale*AirAbsorptionDbPerM(f)*dist, airMaxAttnDb)

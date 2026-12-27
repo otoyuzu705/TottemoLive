@@ -94,6 +94,13 @@ func AirCompFIR(comp AirComp, scale float64, sr int) []float32 {
 // designAirFIR は、周波数 f(Hz)の減衰 attnDb(f)(dB、負なら持ち上げ)を持つ線形位相FIR(長さ airTaps、直流ゲイン1)を、
 // 周波数サンプリングで設計して窓を掛けて作る。
 func designAirFIR(sr int, attnDb func(f float64) float64) []float32 {
+	return designFIR(sr, airTaps, true, attnDb)
+}
+
+// designFIR は、周波数 f(Hz)の減衰 attnDb(f)(dB、負なら持ち上げ)を持つ線形位相FIR(長さ taps、奇数を想定)を、
+// 周波数サンプリングで設計してHann窓を掛けて作る。normDC が true のときは窓による直流ゲインのずれを戻す
+// (空気吸収のように低域がほぼ平坦なフィルタ向け。指向性のように低域で大きく下がるフィルタでは false にする)。
+func designFIR(sr, taps int, normDC bool, attnDb func(f float64) float64) []float32 {
 	// 周波数応答(振幅)を、0〜ナイキストの片側のbinに並べる。位相はゼロ(あとで中心にずらして線形位相にする)
 	spec := make([]complex128, airGrid/2+1)
 	for k := range spec {
@@ -101,8 +108,8 @@ func designAirFIR(sr int, attnDb func(f float64) float64) []float32 {
 		spec[k] = complex(math.Pow(10, -attn/20), 0)
 	}
 	imp := fourier.NewFFT(airGrid).Sequence(nil, spec) // ゼロ位相のインパルス応答(循環)。正規化は airGrid で割る
-	h := make([]float32, airTaps)
-	c := AirGroupDelay
+	h := make([]float32, taps)
+	c := (taps - 1) / 2
 	var sum float64
 	for i := range h {
 		n := ((i-c)%airGrid + airGrid) % airGrid                   // 中心(0)の前後
@@ -111,7 +118,7 @@ func designAirFIR(sr int, attnDb func(f float64) float64) []float32 {
 		h[i] = float32(v)
 		sum += v
 	}
-	if sum > 0 { // 窓による直流ゲインのずれを戻す(低域の音量を変えない)
+	if normDC && sum > 0 { // 窓による直流ゲインのずれを戻す(低域の音量を変えない)
 		for i := range h {
 			h[i] = float32(float64(h[i]) / sum)
 		}
