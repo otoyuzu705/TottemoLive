@@ -7,6 +7,7 @@ import (
 
 	"tottemolive/internal/dsp"
 	"tottemolive/internal/spatial"
+	"tottemolive/internal/venue"
 )
 
 // streamBlock は、曲全体を処理器に流すときの1回のフレーム数(包みの関数・窓が使う)。
@@ -20,18 +21,19 @@ const streamBlock = 65536
 //
 // 足し算の順序は、スピーカーの順、続いてサブの順で固定(全体を一度に処理した場合とビット単位で一致する)。
 type directProc struct {
-	pp     *prepared
-	subOn  bool
-	spk    []*spatial.DirectStream
-	hp     []*dsp.LR4 // スピーカーごとの高域通過(サブ有効時)
-	subLP  *dsp.LR4
-	subG   float32
-	subs   []*spatial.SubStream
-	q      []*frameQueue // スピーカー(先頭)、サブ(続き)ごとの出力
-	out    *frameQueue   // 合算した直接音
-	feeds  [][]float32
-	mono   []float32
-	flushd bool
+	pp      *prepared
+	subOn   bool
+	spk     []*spatial.DirectStream
+	hp      []*dsp.LR4 // スピーカーごとの高域通過(サブ有効時)
+	subLP   *dsp.LR4
+	subG    float32
+	subs    []*spatial.SubStream
+	subPhys []*spatial.SubPhysicalStream
+	q       []*frameQueue // スピーカー(先頭)、サブ(続き)ごとの出力
+	out     *frameQueue   // 合算した直接音
+	feeds   [][]float32
+	mono    []float32
+	flushd  bool
 }
 
 func newDirectProc(pp *prepared) *directProc {
@@ -56,11 +58,19 @@ func newDirectProc(pp *prepared) *directProc {
 	if d.subOn {
 		d.subLP = dsp.NewLR4LowPass(sampleRate, p.Sub.CrossoverHz)
 		d.subG = float32(dsp.DbToLin(p.Sub.LevelDb) / float64(len(p.Venue.Subs)))
-		extra := subAlignDelays(p, pp.pr)
-		for i, s := range p.Venue.Subs {
-			_, _, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
-			d.subs = append(d.subs, spatial.NewSubStream(sampleRate, dist, extra[i], p.Spatial.DistanceRolloff))
-			d.q = append(d.q, newFrameQueue(1))
+		if subPhysicalActive(p) {
+			params := venue.SubModelParamsFor(pp.pr, p, sampleRate)
+			for _, u := range params.Subs {
+				d.subPhys = append(d.subPhys, spatial.NewSubPhysicalStream(u, p.Listener.X, p.Listener.Y, p.Listener.Z, params))
+				d.q = append(d.q, newFrameQueue(1))
+			}
+		} else {
+			extra := subAlignDelays(p, pp.pr)
+			for i, s := range p.Venue.Subs {
+				_, _, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
+				d.subs = append(d.subs, spatial.NewSubStream(sampleRate, dist, extra[i], p.Spatial.DistanceRolloff))
+				d.q = append(d.q, newFrameQueue(1))
+			}
 		}
 	}
 	return d
@@ -99,8 +109,18 @@ func (d *directProc) Push(bus [][]float32) {
 		for i := range mono {
 			mono[i] *= d.subG
 		}
-		for j, s := range d.subs {
-			d.q[len(d.spk)+j].push([][]float32{s.Process(mono)})
+		if len(d.subPhys) > 0 {
+			for j, s := range d.subPhys {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					d.q[len(d.spk)+j].push([][]float32{s.Process(mono)})
+				}()
+			}
+		} else {
+			for j, s := range d.subs {
+				d.q[len(d.spk)+j].push([][]float32{s.Process(mono)})
+			}
 		}
 	}
 	wg.Wait()
@@ -118,8 +138,14 @@ func (d *directProc) Flush() {
 		d.q[i].push([][]float32{l, r})
 		d.q[i].end()
 	}
+	for j, s := range d.subPhys {
+		if tail := s.Flush(); len(tail) > 0 {
+			d.q[len(d.spk)+j].push([][]float32{tail})
+		}
+		d.q[len(d.spk)+j].end()
+	}
 	for j := range d.subs {
-		d.q[len(d.spk)+j].end() // サブは尾がない
+		d.q[len(d.spk)+j].end() // classic サブは尾がない
 	}
 	d.drain()
 }

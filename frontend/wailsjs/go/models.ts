@@ -284,6 +284,10 @@ export namespace project {
 	    enabled: string;
 	    levelDb: number;
 	    crossoverHz: number;
+	    model: string;
+	    reflectionMix: number;
+	    modeMix: number;
+	    alignment: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Sub(source);
@@ -294,6 +298,10 @@ export namespace project {
 	        this.enabled = source["enabled"];
 	        this.levelDb = source["levelDb"];
 	        this.crossoverHz = source["crossoverHz"];
+	        this.model = source["model"];
+	        this.reflectionMix = source["reflectionMix"];
+	        this.modeMix = source["modeMix"];
+	        this.alignment = source["alignment"];
 	    }
 	}
 	export class Speaker {
@@ -303,6 +311,9 @@ export namespace project {
 	    z: number;
 	    aimYawDeg?: number;
 	    aimTiltDeg?: number;
+	    subDelayMs?: number;
+	    subPolarity?: string;
+	    subGainDb?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Speaker(source);
@@ -316,6 +327,9 @@ export namespace project {
 	        this.z = source["z"];
 	        this.aimYawDeg = source["aimYawDeg"];
 	        this.aimTiltDeg = source["aimTiltDeg"];
+	        this.subDelayMs = source["subDelayMs"];
+	        this.subPolarity = source["subPolarity"];
+	        this.subGainDb = source["subGainDb"];
 	    }
 	}
 	export class Venue {

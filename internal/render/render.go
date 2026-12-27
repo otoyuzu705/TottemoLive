@@ -204,16 +204,50 @@ func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
 // directKeyFor は直接音のキー。
 // 読むもの: リスナー、メイン・サブの位置(向き含む)、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption /
 // airCompensation(有効なときだけ airCompensationMaxDb も) / paDirectivity(有効なときだけ角度・アレイ設定)、PAの出力。
+// physical サブ有効時は各台 sub 設定と室寸法・材質・観客密度・(モード有効時)decayScale も含む。
 // (spatial.directLevelDb はミックス段が読む)
 func directKeyFor(pp *prepared, paKey string) string {
 	p := pp.p
-	sub := p.Sub
-	subs := p.Venue.Subs
-	if !subsActive(p) {
-		sub = project.Sub{} // サブが無効なら、サブの設定と位置は直接音に影響しない(キーにも入れない)
-		subs = nil
+	var sub project.Sub
+	var subs []project.Speaker
+	var subRoom any
+	if subsActive(p) {
+		if subPhysicalActive(p) {
+			sub = p.Sub
+			subs = make([]project.Speaker, len(p.Venue.Subs))
+			copy(subs, p.Venue.Subs)
+			for i := range subs {
+				if subs[i].SubPolarity == "" {
+					subs[i].SubPolarity = project.SubPolarityNormal
+				}
+			}
+			decay := 0.0
+			if p.Sub.ModeMix > 0 && !venue.IsOutdoorRoom(pp.pr, p.Reverb) {
+				decay = p.Reverb.DecayScale
+			}
+			subRoom = struct {
+				CeilingHeightM  float64
+				WallMaterial    string
+				AudienceDensity float64
+				DecayScale      float64
+			}{p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity, decay}
+		} else {
+			sub = project.Sub{
+				Enabled:     p.Sub.Enabled,
+				LevelDb:     p.Sub.LevelDb,
+				CrossoverHz: p.Sub.CrossoverHz,
+				Model:       project.SubModelClassic,
+			}
+			subs = make([]project.Speaker, len(p.Venue.Subs))
+			copy(subs, p.Venue.Subs)
+			for i := range subs {
+				subs[i].SubDelayMs = 0
+				subs[i].SubPolarity = ""
+				subs[i].SubGainDb = 0
+			}
+		}
 	}
-	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub,
+	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub, subRoom,
 		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
 		paDirectivityKey(p.Spatial))
 }
@@ -313,6 +347,9 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 	active := subsActive(pp.p)
 	if !active {
 		sub = project.Sub{} // サブが無効なら、サブの設定は残響に影響しない(キーにも入れない)
+	} else {
+		// 後期残響の励起(radiatedProc)が読むのは有効有無・レベル・クロスオーバーのみ。
+		sub = project.Sub{Enabled: sub.Enabled, LevelDb: sub.LevelDb, CrossoverHz: sub.CrossoverHz}
 	}
 	// 空気吸収の補正(残響の励起に掛かる)は、有効なときだけキーに入れる(無効なら、スピーカー位置と吸収の倍率で再計算しない)
 	comp, air := radiatedAirComp(pp.p, pp.pr), 0.0
@@ -326,24 +363,27 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 
 // fohReference は、サブの時間合わせと空気吸収の補正の基準点(現場のFOH: 客席の中央、奥行きの半分、耳の高さ)。
 func fohReference(pr venue.Preset) [3]float64 {
-	return [3]float64{0, pr.DepthM / 2, 1.2}
+	return venue.FOHReference(pr)
 }
 
 // subAlignDelays は、サブごとの追加の遅延(サンプル)。座席には依らず、会場とスピーカー・サブの位置で決まる。
 func subAlignDelays(p project.Project, pr venue.Preset) []int {
-	pos := func(sp []project.Speaker) [][3]float64 {
-		out := make([][3]float64, len(sp))
-		for i, s := range sp {
-			out[i] = [3]float64{s.X, s.Y, s.Z}
-		}
-		return out
-	}
-	return spatial.SubAlignDelays(fohReference(pr), pos(p.Venue.Speakers), pos(p.Venue.Subs), sampleRate)
+	return venue.SubAlignDelays(p, pr, sampleRate)
 }
 
 // subsActive はサブウーファー経路が有効か(有効にしてあり、サブが1台以上ある)。
 func subsActive(p project.Project) bool {
 	return p.Sub.Enabled == "on" && len(p.Venue.Subs) > 0
+}
+
+// subPhysicalActive は物理サブモデルが有効か。
+func subPhysicalActive(p project.Project) bool {
+	return subsActive(p) && p.Sub.Model == project.SubModelPhysical
+}
+
+// subPhysicalTail は物理サブモデルによる最大尾長(サンプル数)。
+func subPhysicalTail(pp *prepared) int {
+	return venue.SubPhysicalTailSamples(pp.pr, pp.p, sampleRate)
 }
 
 // mixGains は、ミックスの3本(直接音・初期反射・後期残響)のゲイン(線形)。

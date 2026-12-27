@@ -1,7 +1,44 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte'
+  import * as Go from '../../wailsjs/go/main/App'
   import { app } from './store.svelte'
   import { clamp } from './format'
   import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView'
+  import { isSubPhysical, subDelayOf, subGainOf, subPolarityOf } from './subArray'
+  import {
+    PA_HANDLE_OFFSET_UNITS,
+    PA_HANDLE_R_UNITS,
+    PA_RECT_H_UNITS,
+    PA_RECT_W_UNITS,
+    SUB_DOT_R_UNITS,
+    SUB_HANDLE_H_UNITS,
+    SUB_HANDLE_W_UNITS,
+    SUB_RECT_H_UNITS,
+    SUB_RECT_W_UNITS,
+    applySubDragPosition,
+    computeSubHandleLayouts,
+    startSubDragOffset,
+    type SubDragOffset,
+  } from './subHandles'
+  import {
+    HEATMAP_DEBOUNCE_MS,
+    HEATMAP_DEFAULT_HZ,
+    HEATMAP_HZ_MAX,
+    HEATMAP_HZ_MIN,
+    buildHeatmapKey,
+    createDebouncedLatest,
+    formatRelativeDb,
+    heatmapColor,
+    heatmapCssGradient,
+    heatmapGridSize,
+    heatmapZeroPercent,
+    isSameHeatmapVenue,
+    parseHeatmapHz,
+    resolveHeatmapDisplay,
+    sampleHeatmapDb,
+    type HeatmapSnapshot,
+    type HeatmapVenueShape,
+  } from './subHeatmap'
   import type { project } from '../../wailsjs/go/models'
 
   // 上から見た会場 + 下部に側面図(高さ・仰角・PA仰俯角)。
@@ -13,6 +50,222 @@
   const SNAP = 0.5
   const Z_SNAP = 0.1
   const YAW_SNAP = 5
+  const HEATMAP_ON_KEY = 'tottemolive.subHeatmap'
+  const HEATMAP_HZ_KEY = 'tottemolive.subHeatmapHz'
+
+  function loadHeatmapOn(): boolean {
+    try {
+      return localStorage.getItem(HEATMAP_ON_KEY) === 'on'
+    } catch {
+      return false
+    }
+  }
+  function loadHeatmapHz(): number {
+    try {
+      return parseHeatmapHz(localStorage.getItem(HEATMAP_HZ_KEY))
+    } catch {
+      return HEATMAP_DEFAULT_HZ
+    }
+  }
+
+  let heatmapOn = $state(loadHeatmapOn())
+  let heatmapHz = $state(loadHeatmapHz())
+  let heatmapLoading = $state(false)
+  let heatmapError = $state('')
+  let heatmapData = $state<HeatmapSnapshot | null>(null)
+
+  const legendGradient = heatmapCssGradient()
+  const legendZeroPct = heatmapZeroPercent()
+  const subPhysical = $derived(isSubPhysical(app.proj?.sub))
+  const subEnabled = $derived(app.proj?.sub.enabled === 'on')
+  const subCount = $derived(app.proj?.venue.subs.length ?? 0)
+  const heatmapUnavailableReason = $derived(
+    !subEnabled
+      ? 'サブがオフのため分布を表示できません'
+      : subCount === 0
+        ? 'サブウーファーが0台のため分布を表示できません'
+        : '',
+  )
+
+  function setHeatmapOn(on: boolean) {
+    heatmapOn = on
+    try {
+      localStorage.setItem(HEATMAP_ON_KEY, on ? 'on' : 'off')
+    } catch {
+      // 保存できなくても動作には影響しない
+    }
+    if (!on) {
+      heatmapCtrl.cancel()
+      heatmapLoading = false
+      heatmapError = ''
+      heatmapData = null
+    }
+  }
+
+  function setHeatmapHz(hz: number) {
+    const next = clamp(Math.round(hz), HEATMAP_HZ_MIN, HEATMAP_HZ_MAX)
+    heatmapHz = next
+    try {
+      localStorage.setItem(HEATMAP_HZ_KEY, String(next))
+    } catch {
+      // 保存できなくても動作には影響しない
+    }
+  }
+
+  function renderHeatmapUrl(values: number[], cols: number, rows: number, widthM: number, depthM: number): string {
+    if (values.length !== cols * rows || cols < 1 || rows < 1) return ''
+    const maxPx = 128
+    const cw = widthM >= depthM ? maxPx : Math.max(32, Math.round((maxPx * widthM) / depthM))
+    const ch = depthM > widthM ? maxPx : Math.max(32, Math.round((maxPx * depthM) / widthM))
+    const canvas = document.createElement('canvas')
+    canvas.width = cw
+    canvas.height = ch
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return ''
+    const img = ctx.createImageData(cw, ch)
+    const d = img.data
+    for (let py = 0; py < ch; py++) {
+      const y = ((py + 0.5) / ch) * depthM
+      for (let px = 0; px < cw; px++) {
+        const x = -widthM / 2 + ((px + 0.5) / cw) * widthM
+        const db = sampleHeatmapDb(values, cols, rows, widthM, depthM, x, y)
+        const [r, g, b, a] = heatmapColor(db ?? -60, 175)
+        const off = (py * cw + px) * 4
+        d[off] = r
+        d[off + 1] = g
+        d[off + 2] = b
+        d[off + 3] = a
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+    return canvas.toDataURL('image/png')
+  }
+
+  type HeatmapReq = {
+    key: string
+    presetId: string
+    proj: project.Project
+    hz: number
+    cols: number
+    rows: number
+    widthM: number
+    depthM: number
+  }
+
+  const heatmapCtrl = createDebouncedLatest<HeatmapReq, number[]>(
+    HEATMAP_DEBOUNCE_MS,
+    (req) => Go.SubHeatmap(req.proj, req.hz, req.cols, req.rows),
+    {
+      onStart: () => {
+        heatmapLoading = true
+        heatmapError = ''
+      },
+      onResult: (values, req) => {
+        if (!heatmapOn || req.key !== heatmapKey) return
+        heatmapLoading = false
+        if (!Array.isArray(values) || values.length !== req.cols * req.rows) {
+          heatmapData = null
+          heatmapError = '分布データが不正です'
+          return
+        }
+        heatmapError = ''
+        const url = renderHeatmapUrl(values, req.cols, req.rows, req.widthM, req.depthM)
+        heatmapData = {
+          key: req.key,
+          presetId: req.presetId,
+          values,
+          cols: req.cols,
+          rows: req.rows,
+          widthM: req.widthM,
+          depthM: req.depthM,
+          url,
+        }
+      },
+      onError: (err, req) => {
+        if (!heatmapOn || req.key !== heatmapKey) return
+        heatmapLoading = false
+        heatmapData = null
+        heatmapError = err instanceof Error ? err.message : String(err)
+      },
+    },
+  )
+
+  const heatmapVenue = $derived<HeatmapVenueShape | null>(
+    preset ? { presetId: preset.id, widthM: preset.widthM, depthM: preset.depthM } : null,
+  )
+
+  const heatmapKey = $derived.by(() => {
+    if (!heatmapOn || !app.proj || !preset || heatmapUnavailableReason) return ''
+    const { cols, rows } = heatmapGridSize(preset.widthM, preset.depthM)
+    return buildHeatmapKey(app.proj, heatmapHz, preset.widthM, preset.depthM, cols, rows)
+  })
+
+  $effect(() => {
+    if (!heatmapOn || !heatmapKey) {
+      heatmapCtrl.cancel()
+      heatmapLoading = false
+      heatmapError = ''
+      heatmapData = null
+      return
+    }
+    const p = untrack(() => app.proj)
+    const pr = untrack(() => preset)
+    const venue = untrack(() => heatmapVenue)
+    if (!p || !pr || !venue) return
+    const cur = untrack(() => heatmapData)
+    if (cur && cur.key === heatmapKey && isSameHeatmapVenue(cur, venue)) {
+      heatmapCtrl.cancel()
+      heatmapError = ''
+      heatmapLoading = false
+      return
+    }
+    // 同じ会場形状なら更新完了まで旧分布を薄く残し、別形状なら即消去する
+    if (cur && !isSameHeatmapVenue(cur, venue)) {
+      heatmapData = null
+    }
+    heatmapError = ''
+    heatmapLoading = true
+    const { cols, rows } = heatmapGridSize(pr.widthM, pr.depthM)
+    const snapProj = untrack(() => $state.snapshot(p) as project.Project)
+    heatmapCtrl.schedule({
+      key: heatmapKey,
+      presetId: venue.presetId,
+      proj: snapProj,
+      hz: heatmapHz,
+      cols,
+      rows,
+      widthM: pr.widthM,
+      depthM: pr.depthM,
+    })
+  })
+
+  onDestroy(() => {
+    heatmapCtrl.cancel()
+  })
+
+  const heatmapDisplay = $derived(
+    resolveHeatmapDisplay(heatmapData, {
+      enabled: heatmapOn,
+      unavailableReason: heatmapUnavailableReason,
+      error: heatmapError,
+      currentKey: heatmapKey,
+      venue: heatmapVenue,
+    }),
+  )
+
+  const listenerRelDb = $derived(
+    heatmapDisplay.fresh && app.proj
+      ? sampleHeatmapDb(
+          heatmapDisplay.fresh.values,
+          heatmapDisplay.fresh.cols,
+          heatmapDisplay.fresh.rows,
+          heatmapDisplay.fresh.widthM,
+          heatmapDisplay.fresh.depthM,
+          app.proj.listener.x,
+          app.proj.listener.y,
+        )
+      : null,
+  )
 
   const view = $derived.by(() => {
     const w = preset?.widthM ?? 80
@@ -50,9 +303,34 @@
     | { kind: 'sideSpeaker'; indices: number[] }
   let drag = $state<Target | null>(null)
   let dragPointerId: number | null = null
+  let subDragOffset = $state<SubDragOffset | null>(null)
+  let subDragCrowded = $state(false)
   let tip = $state('')
   const sideCeil = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40)
   const sideSpeakerGroups = $derived(app.proj ? groupSideSpeakers(app.proj.venue.speakers) : [])
+  const subBounds = $derived({
+    minX: view.x,
+    maxX: view.x + view.w,
+    minY: view.y,
+    maxY: view.y + view.h,
+  })
+  const subLayouts = $derived(
+    app.proj ? computeSubHandleLayouts(app.proj.venue.subs, app.proj.venue.speakers, unit, subBounds) : [],
+  )
+
+  function displaySub(i: number) {
+    const base = subLayouts[i]
+    if (!base) return null
+    if (drag?.kind === 'sub' && drag.index === i && subDragOffset) {
+      return {
+        ...base,
+        crowded: subDragCrowded,
+        hx: base.x + subDragOffset.displayDx,
+        hy: base.y + subDragOffset.displayDy,
+      }
+    }
+    return base
+  }
 
   function toWorld(el: SVGSVGElement, e: PointerEvent): { x: number; y: number } {
     const pt = el.createSVGPoint()
@@ -81,6 +359,21 @@
     const captureTarget = isSide ? sideSvg : (e.currentTarget as Element)
     if (!captureTarget) return
     captureTarget.setPointerCapture(e.pointerId)
+    if (target.kind === 'sub' && app.proj && svg) {
+      const s = app.proj.venue.subs[target.index]
+      const layout = subLayouts[target.index]
+      if (s) {
+        const pt = toWorld(svg, e)
+        subDragOffset = startSubDragOffset(s, pt, layout ? { x: layout.hx, y: layout.hy } : undefined)
+        subDragCrowded = layout?.crowded ?? false
+      } else {
+        subDragOffset = null
+        subDragCrowded = false
+      }
+    } else {
+      subDragOffset = null
+      subDragCrowded = false
+    }
     drag = target
     dragPointerId = e.pointerId
     e.preventDefault()
@@ -90,8 +383,20 @@
     if (!drag || e.pointerId !== dragPointerId || !app.proj || !svg) return
     const { x, y } = toWorld(svg, e)
     if (drag.kind === 'listener') moveListener(x, y)
-    else if (drag.kind === 'speaker' || drag.kind === 'sub') movePA(drag.kind, drag.index, x, y)
-    else if (drag.kind === 'speakerAim') {
+    else if (drag.kind === 'speaker') movePA('speaker', drag.index, x, y)
+    else if (drag.kind === 'sub') {
+      if (!app.proj.venue.subs[drag.index]) return
+      if (subDragOffset) {
+        if (!subDragOffset.moved && Math.hypot(x - subDragOffset.startPointerX, y - subDragOffset.startPointerY) < unit * 0.08) {
+          return
+        }
+        subDragOffset.moved = true
+        const pos = applySubDragPosition({ x, y }, subDragOffset)
+        movePA('sub', drag.index, pos.x, pos.y)
+      } else {
+        movePA('sub', drag.index, x, y)
+      }
+    } else if (drag.kind === 'speakerAim') {
       const s = app.proj.venue.speakers[drag.index]
       // speaker forward is (-sin yaw, cos yaw)
       const deg = (Math.atan2(-(x - s.x), y - s.y) * 180) / Math.PI
@@ -123,6 +428,8 @@
     if (e.pointerId !== dragPointerId) return
     drag = null
     dragPointerId = null
+    subDragOffset = null
+    subDragCrowded = false
   }
 
   function key(e: KeyboardEvent, target: Target) {
@@ -214,6 +521,46 @@
 <section>
   <h2>会場マップ <span class="tip">{tip || 'ドラッグで移動、PAの矢印で向き、下の側面図で高さを調整'}</span></h2>
   {#if app.proj && preset}
+    <div class="hm-bar">
+      <label class="hm-toggle">
+        <input type="checkbox" checked={heatmapOn} onchange={(e) => setHeatmapOn(e.currentTarget.checked)} />
+        低音分布
+      </label>
+      {#if heatmapOn}
+        {#if heatmapUnavailableReason}
+          <span class="hm-status" role="status">{heatmapUnavailableReason}</span>
+        {:else}
+          <label class="hm-freq">
+            <input
+              type="range"
+              min={HEATMAP_HZ_MIN}
+              max={HEATMAP_HZ_MAX}
+              step="1"
+              value={heatmapHz}
+              oninput={(e) => setHeatmapHz(parseFloat(e.currentTarget.value))}
+              aria-label="低音分布の周波数"
+            />
+            <span class="hm-hz">{heatmapHz} Hz</span>
+          </label>
+          <span class="hm-seat" title="リスナー位置での相対音圧(10m・単体・0dB基準)">
+            座席 {formatRelativeDb(listenerRelDb)}
+          </span>
+          <div class="hm-legend" aria-label="相対dBの凡例">
+            <div class="hm-grad" style={`background:${legendGradient}`}></div>
+            <div class="hm-ticks">
+              <span>-60</span>
+              <span class="hm-zero" style={`left:${legendZeroPct.toFixed(1)}%`}>0</span>
+              <span>+24 dB</span>
+            </div>
+          </div>
+          {#if heatmapLoading}
+            <span class="hm-status">更新中…</span>
+          {:else if heatmapError}
+            <span class="hm-err" title={heatmapError}>分布を取得できません</span>
+          {/if}
+        {/if}
+      {/if}
+    </div>
     <div class="box top">
       <svg
         bind:this={svg}
@@ -226,6 +573,19 @@
         onpointercancel={end}
       >
         <rect x={-preset.widthM / 2} y={0} width={preset.widthM} height={preset.depthM} class="floor" />
+        {#if heatmapDisplay.visible?.url}
+          <image
+            href={heatmapDisplay.visible.url}
+            x={-preset.widthM / 2}
+            y={0}
+            width={preset.widthM}
+            height={preset.depthM}
+            preserveAspectRatio="none"
+            class="heatmap"
+            class:stale={heatmapDisplay.stale}
+            aria-hidden="true"
+          />
+        {/if}
         <rect x={-stageW / 2} y={-STAGE_DEPTH} width={stageW} height={STAGE_DEPTH} class="stage" />
         <text x="0" y={-STAGE_DEPTH / 2} class="label" font-size={unit * 1.6}>STAGE</text>
 
@@ -237,12 +597,12 @@
         {/if}
 
         {#each app.proj.venue.speakers as s, i (s.id)}
-          {@const aimPt = spkHandle(s, unit * 5)}
+          {@const aimPt = spkHandle(s, unit * PA_HANDLE_OFFSET_UNITS)}
           <line x1={s.x} y1={s.y} x2={aimPt.x} y2={aimPt.y} class="spk-aim" stroke-width={unit * 0.22} />
           <circle
             cx={aimPt.x}
             cy={aimPt.y}
-            r={unit * 0.85}
+            r={unit * PA_HANDLE_R_UNITS}
             class="spk-handle"
             role="slider"
             tabindex="0"
@@ -268,16 +628,59 @@
             onpointerenter={() => (tip = `スピーカー ${s.id}: ${where(s.x, s.y, s.z)} (仰角 ${elFromListener(s).toFixed(1)}°)`)}
             onpointerleave={() => (tip = '')}
           >
-            <rect x={s.x - unit * 1.2} y={s.y - unit * 1.6} width={unit * 2.4} height={unit * 3.2} />
+            <rect
+              x={s.x - unit * (PA_RECT_W_UNITS / 2)}
+              y={s.y - unit * (PA_RECT_H_UNITS / 2)}
+              width={unit * PA_RECT_W_UNITS}
+              height={unit * PA_RECT_H_UNITS}
+            />
             <text x={s.x} y={s.y} class="spk-label" font-size={unit * 1.5}>{s.id}</text>
           </g>
         {/each}
 
+        <!-- サブウーファー(重なり時の引き出し線と実位置の点はつまみより背面) -->
+        {#each app.proj.venue.subs as s, i (s.id)}
+          {@const layout = displaySub(i)}
+          {#if layout?.crowded}
+            {@const inv = subPhysical && subPolarityOf(s) === 'inverted'}
+            {@const off = app.proj.sub.enabled !== 'on'}
+            <line
+              x1={s.x}
+              y1={s.y}
+              x2={layout.hx}
+              y2={layout.hy}
+              class="sub-leader"
+              class:inv
+              class:off
+              stroke-width={unit * 0.16}
+            />
+            <circle
+              cx={s.x}
+              cy={s.y}
+              r={unit * SUB_DOT_R_UNITS}
+              class="sub-dot"
+              class:inv
+              class:off
+              stroke-width={unit * 0.14}
+            />
+          {/if}
+        {/each}
+
         <!-- サブウーファー -->
         {#each app.proj.venue.subs as s, i (s.id)}
+          {@const inv = subPhysical && subPolarityOf(s) === 'inverted'}
+          {@const layout = displaySub(i)}
+          {@const crowded = layout?.crowded ?? false}
+          {@const hx = layout ? layout.hx : s.x}
+          {@const hy = layout ? layout.hy : s.y}
+          {@const rw = unit * (crowded ? SUB_HANDLE_W_UNITS : SUB_RECT_W_UNITS)}
+          {@const rh = unit * (crowded ? SUB_HANDLE_H_UNITS : SUB_RECT_H_UNITS)}
+          {@const numLabel = `${i + 1}${inv ? 'Ø' : ''}`}
           <g
             class="sub"
+            class:crowded
             class:off={app.proj.sub.enabled !== 'on'}
+            class:inv
             class:active={drag?.kind === 'sub' && drag.index === i}
             role="slider"
             tabindex="0"
@@ -286,11 +689,24 @@
             aria-valuenow={s.x}
             onpointerdown={(e) => start(e, { kind: 'sub', index: i })}
             onkeydown={(e) => key(e, { kind: 'sub', index: i })}
-            onpointerenter={() => (tip = `サブ ${s.id}: ${where(s.x, s.y, s.z)}`)}
+            onpointerenter={() =>
+              (tip = `${crowded ? `#${i + 1} ` : ''}${
+                subPhysical
+                  ? `サブ ${s.id}: ${where(s.x, s.y, s.z)} (${subGainOf(s).toFixed(1)} dB / ${subDelayOf(s).toFixed(1)} ms / ${inv ? '逆相' : '正相'})`
+                  : `サブ ${s.id}: ${where(s.x, s.y, s.z)}`
+              }`)}
             onpointerleave={() => (tip = '')}
           >
-            <rect x={s.x - unit * 1.4} y={s.y - unit * 1.1} width={unit * 2.8} height={unit * 2.2} />
-            <text x={s.x} y={s.y} class="spk-label" font-size={unit * 1.1}>SUB</text>
+            <rect
+              x={hx - rw / 2}
+              y={hy - rh / 2}
+              width={rw}
+              height={rh}
+              rx={crowded ? unit * 0.45 : undefined}
+            />
+            <text x={hx} y={hy} class="spk-label" font-size={unit * (crowded ? 0.95 : 1.0)}>
+              {crowded ? numLabel : inv ? 'SUBØ' : 'SUB'}
+            </text>
           </g>
         {/each}
 
@@ -325,7 +741,11 @@
           aria-valuenow={app.proj.listener.x}
           onpointerdown={(e) => start(e, { kind: 'listener' })}
           onkeydown={(e) => key(e, { kind: 'listener' })}
-          onpointerenter={() => (tip = `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)}`)}
+          onpointerenter={() =>
+            (tip =
+              listenerRelDb !== null
+                ? `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)} (${formatRelativeDb(listenerRelDb)})`
+                : `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)}`)}
           onpointerleave={() => (tip = '')}
         >
           <circle r={unit * 1.6} class="hit" />
@@ -417,6 +837,29 @@
 <style>
   section { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; }
   .tip { font-weight: 400; margin-left: 10px; letter-spacing: 0; }
+  .hm-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 5px 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font-size: 11px;
+    min-width: 0;
+  }
+  .hm-toggle { display: flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
+  .hm-freq { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 110px; }
+  .hm-freq input[type='range'] { flex: 1; min-width: 60px; }
+  .hm-hz { font-variant-numeric: tabular-nums; min-width: 4.5ch; text-align: right; white-space: nowrap; }
+  .hm-seat { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+  .hm-legend { display: flex; flex-direction: column; gap: 1px; width: 150px; max-width: 100%; flex-shrink: 0; }
+  .hm-grad { height: 7px; border-radius: 3px; border: 1px solid var(--line); }
+  .hm-ticks { position: relative; display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .hm-zero { position: absolute; transform: translateX(-50%); }
+  .hm-status { color: var(--muted); white-space: nowrap; }
+  .hm-err { color: var(--warn); white-space: nowrap; }
   .box { position: relative; min-height: 0; }
   .top { flex: 1; }
   .side-wrap { display: flex; flex-direction: column; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; }
@@ -424,6 +867,8 @@
   .side { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
   .floor { fill: var(--panel-2); stroke: var(--line); stroke-width: 0.3; }
+  .heatmap { pointer-events: none; transition: opacity 120ms ease; }
+  .heatmap.stale { opacity: 0.35; }
   .stage { fill: #3a3f4d; stroke: var(--muted); stroke-width: 0.2; }
   .label { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
   .cone { fill: #6ea8fe18; stroke: #6ea8fe55; stroke-width: 0.15; pointer-events: none; }
@@ -440,7 +885,17 @@
   .spk-handle { fill: var(--bg); stroke: var(--accent); stroke-width: 0.25; cursor: grab; }
   .sub { cursor: grab; }
   .sub rect { fill: #55c58a33; stroke: var(--ok); stroke-width: 0.25; }
+  .sub.inv rect { fill: #f0b24a33; stroke: var(--warn); stroke-dasharray: 0.7 0.4; }
+  .sub.crowded rect { fill: color-mix(in srgb, var(--panel) 84%, var(--ok)); }
+  .sub.crowded.inv rect { fill: color-mix(in srgb, var(--panel) 82%, var(--warn)); }
+  .sub.crowded .spk-label { font-weight: 600; }
   .sub.off { opacity: 0.35; }
+  .sub-leader { stroke: var(--ok); stroke-opacity: 0.7; pointer-events: none; }
+  .sub-leader.inv { stroke: var(--warn); }
+  .sub-leader.off { opacity: 0.35; }
+  .sub-dot { fill: var(--ok); stroke: var(--bg); pointer-events: none; }
+  .sub-dot.inv { fill: var(--warn); }
+  .sub-dot.off { opacity: 0.35; }
   .listener { cursor: grab; fill: var(--warn); }
   .listener .hit { fill: transparent; }
   .aim { stroke: var(--warn); opacity: 0.5; pointer-events: none; }

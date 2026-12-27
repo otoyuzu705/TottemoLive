@@ -113,3 +113,7 @@ export function StartExport(arg1, arg2) {
 export function StemSeparationAvailable() {
   return window['go']['main']['App']['StemSeparationAvailable']();
 }
+
+export function SubHeatmap(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SubHeatmap'](arg1, arg2, arg3, arg4);
+}

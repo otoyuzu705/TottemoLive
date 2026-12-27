@@ -160,7 +160,7 @@ func Get(id string) (Preset, bool) {
 }
 
 // Apply は会場を切り替える。venue.speakers・venue.subs と reverb.* をプリセットの値で上書きし、
-// リスナー位置を部屋の範囲内に収めたプロジェクトを返す。
+// sub.alignment を foh に戻し、リスナー位置を部屋の範囲内に収めたプロジェクトを返す。
 func Apply(p project.Project, id string) (project.Project, error) {
 	pr, ok := Get(id)
 	if !ok {
@@ -171,6 +171,7 @@ func Apply(p project.Project, id string) (project.Project, error) {
 	p.Venue.Speakers = pr.Speakers
 	p.Venue.Subs = pr.Subs
 	p.Reverb = pr.Reverb
+	p.Sub.Alignment = project.SubAlignFOH
 	p.Listener.X = math.Min(math.Max(p.Listener.X, -pr.WidthM/2), pr.WidthM/2)
 	p.Listener.Y = math.Min(math.Max(p.Listener.Y, 0), pr.DepthM)
 	return p, nil

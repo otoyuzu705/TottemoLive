@@ -61,3 +61,5 @@ export function SetSettings(arg1:settings.Settings):Promise<void>;
 export function StartExport(arg1:project.Project,arg2:string):Promise<string>;
 
 export function StemSeparationAvailable():Promise<boolean>;
+
+export function SubHeatmap(arg1:project.Project,arg2:number,arg3:number,arg4:number):Promise<Array<number>>;
