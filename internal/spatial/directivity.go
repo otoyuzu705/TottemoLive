@@ -9,9 +9,10 @@ import "math"
 //   - SpeakerAim.YawDeg = 0 で客席側(+y)を向き、上から見て右回りが正(Listener.YawDeg と同じ回転方向)。
 //   - SpeakerAim.TiltDeg = 0 で水平、負で下向き(客席へ向ける)、正で上向き。
 const (
-	DirectivityOmni      = "omni"
-	DirectivityHorn      = "horn"
-	DirectivityLineArray = "line-array"
+	DirectivityOmni              = "omni"
+	DirectivityHorn              = "horn"
+	DirectivityLineArray         = "line-array"
+	DirectivityLineArrayDetailed = "line-array-detailed"
 
 	// directivityFloorDb は背面・側面での最低ゲイン(回折・漏れ込みで完全な無音にはならない)。
 	directivityFloorDb = -24.0
@@ -22,6 +23,13 @@ const (
 	// dirTaps は指向性を含む線形位相FIRのタップ数。
 	// 最大のHRIR長(synthetic / brown-duda の 192 タップ)と畳み込んでも 512 以下に収まる最大の奇数(192 + 321 - 1 = 512)。
 	dirTaps = 321
+
+	// detailedArrayMinDistM は超近接時の発散を防ぐ素子-受音点・中心-受音点の最小距離(m)。
+	detailedArrayMinDistM = 0.05
+	// detailedArraySmoothHalfRatio は 1/3 オクターブ帯域平滑化の片側比 2^(1/6)。
+	detailedArraySmoothHalfRatio = 1.122462048309373
+	// detailedArrayMinRef は基準化分母の下限(大スプレイ・高域での過剰ブースト防止)。
+	detailedArrayMinRef = 0.2
 )
 
 // SpeakerAim はスピーカーの向き(度)。
@@ -30,19 +38,38 @@ type SpeakerAim struct {
 	TiltDeg float64 // 0 = 水平、負で下向き、正で上向き
 }
 
-// DirectivityParams は PA の指向性・簡易ラインアレイの設定。
+// DirectivityParams は PA の指向性・簡易ラインアレイ・詳細ラインアレイの設定。
 type DirectivityParams struct {
-	Mode          string  // "omni" / "horn" / "line-array"
+	Mode          string  // "omni" / "horn" / "line-array" / "line-array-detailed"
 	HorizDeg      float64 // 水平 -6 dB 全幅(度)
 	VertDeg       float64 // 単一ユニット垂直 -6 dB 全幅(度)
-	ArrayElements int     // 簡易ラインアレイの素子数(1〜16)
+	ArrayElements int     // ラインアレイの素子数(1〜16)
 	ArrayLengthM  float64 // ラインアレイ全長(m)
 	ArraySplayDeg float64 // ラインアレイ全体の垂直スプレイ角(度)
 }
 
 // Active は指向性処理が有効か("omni" または空なら false)。
 func (p DirectivityParams) Active() bool {
-	return p.Mode == DirectivityHorn || p.Mode == DirectivityLineArray
+	return p.Mode == DirectivityHorn || p.Mode == DirectivityLineArray || p.Mode == DirectivityLineArrayDetailed
+}
+
+// detailedArrayActive は詳細ラインアレイ(2素子以上・正の全長)として計算するかを返す。
+func detailedArrayActive(p DirectivityParams) bool {
+	return p.Mode == DirectivityLineArrayDetailed &&
+		p.ArrayElements > 1 &&
+		!math.IsNaN(p.ArrayLengthM) && !math.IsInf(p.ArrayLengthM, 0) &&
+		p.ArrayLengthM > 0
+}
+
+func finiteOr(x, def float64) float64 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return def
+	}
+	return x
+}
+
+func detailedArrayRefDistM(lengthM float64) float64 {
+	return math.Max(RefDistanceM, 4*math.Max(finiteOr(lengthM, 0), 0))
 }
 
 // speakerBasis はスピーカーの向きから前・右・上の単位ベクトルを返す。
@@ -76,6 +103,15 @@ func clampBeamRad(deg float64) float64 {
 	return math.Min(math.Max(deg, 15), 170) * 0.5 * math.Pi / 180
 }
 
+// hornPatternFactor は周波数非依存の単一ホーン角度減衰係数(0〜1)。
+// raised-cosine を累乗して theta = halfRad でちょうど 0.5(-6 dB)にする。
+func hornPatternFactor(thetaRad, halfRad float64) float64 {
+	c := math.Max(math.Abs(math.Cos(thetaRad*0.5)), 1e-6)
+	ch := math.Min(math.Max(math.Cos(halfRad*0.5), 1e-6), 0.999999)
+	exp := -1.0 / math.Log2(ch) // c^exp = 0.5 at theta = halfRad
+	return math.Pow(c, exp)
+}
+
 // hornAxisGain は周波数 f(Hz) と軸外し角 thetaRad での単一ホーン軸の振幅ゲイン(0〜1)。
 // 低域は無指向へ近づき、高域ほど -6 dB 半角 halfRad の指向性へ収束する。
 func hornAxisGain(f, thetaRad, halfRad, transHz float64) float64 {
@@ -84,13 +120,278 @@ func hornAxisGain(f, thetaRad, halfRad, transHz float64) float64 {
 	if f > 0 {
 		t = f / math.Hypot(f, transHz)
 	}
-	// raised-cosine を累乗して theta = halfRad でちょうど 0.5(-6 dB)にする
-	c := math.Max(math.Abs(math.Cos(thetaRad*0.5)), 1e-6)
-	ch := math.Min(math.Max(math.Cos(halfRad*0.5), 1e-6), 0.999999)
-	exp := -1.0 / math.Log2(ch) // c^exp = 0.5 at theta = halfRad
-	pat := math.Pow(c, exp)
+	pat := hornPatternFactor(thetaRad, halfRad)
 	// 低域側は無指向(1.0)とブレンド
 	return (1-t)*1.0 + t*pat
+}
+
+// detailedElem は詳細ラインアレイの1素子分の周波数非依存な幾何・指向性係数。
+type detailedElem struct {
+	pf, pu       float64 // ローカル座標での位置(m): pf=前方(弧の上下端は負で後退), pu=上方向
+	alphaRad     float64 // ローカルピッチ角(rad): 正で上向き、負で下向き
+	distM        float64 // 素子中心から受音点までの実距離(m、安全下限クランプ済み)
+	delayDiffSec float64 // 中心距離からの伝搬時間差 (distM - distCenter) / SpeedOfSound
+	sincCoeff    float64 // 素子垂直開口 sinc(f * sincCoeff) の係数: π * (L/N) * sin(vElem) / c
+	weight       float64 // (Gain(distM, rolloff) / Gain(distCenter, rolloff)) / N
+	dropH        float64 // cos(v) * (1 - patH)
+	dropV        float64 // 1 - patV
+}
+
+// buildDetailedElems はローカル座標系の上下対称な円弧に N 個の素子中心を配置し、
+// 受音点(中心距離 dist、水平角 hDeg、垂直角 vDeg)に対する各素子の幾何と指向性係数を前計算する。
+func buildDetailedElems(dist, rolloff, hDeg, vDeg float64, p DirectivityParams) []detailedElem {
+	n := p.ArrayElements
+	if n < 1 {
+		n = 1
+	}
+	lengthM := math.Max(finiteOr(p.ArrayLengthM, 0), 0)
+	splayDeg := math.Min(math.Max(finiteOr(p.ArraySplayDeg, 0), 0), 170)
+	splayRad := splayDeg * math.Pi / 180
+
+	distSafe := math.Max(finiteOr(dist, RefDistanceM), detailedArrayMinDistM)
+	rolloffSafe := finiteOr(rolloff, 0)
+	gCenter := Gain(distSafe, rolloffSafe)
+	if gCenter <= 0 || math.IsNaN(gCenter) || math.IsInf(gCenter, 0) {
+		gCenter = 1.0
+	}
+
+	hRad := math.Mod(finiteOr(hDeg, 0)+540, 360) - 180
+	hRad *= math.Pi / 180
+	vRad := math.Min(math.Max(finiteOr(vDeg, 0), -90), 90) * math.Pi / 180
+	halfH := clampBeamRad(finiteOr(p.HorizDeg, 90))
+	halfV := clampBeamRad(finiteOr(p.VertDeg, 60))
+
+	cosVT := math.Cos(vRad)
+	tf := distSafe * cosVT * math.Cos(hRad)
+	tr := distSafe * cosVT * math.Sin(hRad)
+	tu := distSafe * math.Sin(vRad)
+
+	invN := 1.0 / float64(n)
+	elemLen := lengthM * invN
+	elems := make([]detailedElem, n)
+	for i := 0; i < n; i++ {
+		u := (float64(i)+0.5)*invN - 0.5
+		alpha := u * splayRad
+		ca, sa := math.Cos(alpha), math.Sin(alpha)
+		var pf, pu float64
+		if splayRad < 1e-6 {
+			// splay=0 は直線。極小角度では 2 次テイラー展開で桁落ちを避ける。
+			pu = u * lengthM
+			pf = -0.5 * pu * alpha
+		} else {
+			r := lengthM / splayRad
+			sh := math.Sin(alpha * 0.5)
+			pf = -2.0 * r * sh * sh // R * (cos(alpha) - 1) <= 0 (上下端ほど後退)
+			pu = r * sa
+		}
+
+		df := tf - pf
+		dr := tr
+		du := tu - pu
+		dElem := math.Sqrt(df*df + dr*dr + du*du)
+		if dElem < detailedArrayMinDistM {
+			dElem = detailedArrayMinDistM
+		}
+
+		// 素子 i の向き(ローカル軸を pitch alpha 回転)で見た受音点方向
+		ef := df*ca + du*sa
+		er := dr
+		eu := -df*sa + du*ca
+		hElem := math.Atan2(er, ef)
+		vElem := math.Atan2(eu, math.Hypot(ef, er))
+
+		patH := hornPatternFactor(hElem, halfH)
+		patV := hornPatternFactor(vElem, halfV)
+		cosVE := math.Cos(vElem)
+		if cosVE < 0 {
+			cosVE = 0
+		}
+
+		// 中心距離減衰の二重適用を避けるため、中心距離ゲインに対する比を掛ける
+		relDist := Gain(dElem, rolloffSafe) / gCenter
+		elems[i] = detailedElem{
+			pf:           pf,
+			pu:           pu,
+			alphaRad:     alpha,
+			distM:        dElem,
+			delayDiffSec: (dElem - distSafe) / SpeedOfSound,
+			// 各素子が占有する区間長 L/N の垂直開口 sinc 係数(離散点音源のグレーティングローブを抑制)
+			sincCoeff: math.Pi * elemLen * math.Sin(vElem) / SpeedOfSound,
+			weight:    relDist * invN,
+			dropH:     cosVE * (1 - patH),
+			dropV:     1 - patV,
+		}
+	}
+	return elems
+}
+
+// evalDetailedPowAt は前計算済み素子群を用いて周波数 f(Hz) での複素和パワー、
+// 開口sinc込みの非コヒーレント素子RMSパワー、ホーン指向性のみの素子RMSパワーを返す。
+func evalDetailedPowAt(f float64, elems []detailedElem) (cohPow, rmsPow, hornRmsPow float64) {
+	var tH, tV float64
+	if f > 0 {
+		tH = f / math.Hypot(f, hornHorizTransHz)
+		tV = f / math.Hypot(f, hornVertTransHz)
+	}
+	twoPiF := 2 * math.Pi * f
+	var sumRe, sumIm, sumSq, sumHornSq float64
+	for _, e := range elems {
+		gh := 1 - tH*e.dropH
+		gv := 1 - tV*e.dropV
+		gHorn := math.Max(gh*gv, directivityFloor) * e.weight
+		sumHornSq += gHorn * gHorn
+		ap := 1.0
+		if x := f * e.sincCoeff; math.Abs(x) > 1e-6 {
+			ap = math.Sin(x) / x
+		}
+		g := gHorn * ap
+		sumSq += g * g
+		phi := -twoPiF * e.delayDiffSec
+		s, c := math.Sincos(phi)
+		sumRe += g * c
+		sumIm += g * s
+	}
+	invScale := float64(len(elems))
+	cohPow = sumRe*sumRe + sumIm*sumIm
+	rmsPow = sumSq * invScale
+	hornRmsPow = sumHornSq * invScale
+	return cohPow, rmsPow, hornRmsPow
+}
+
+// smoothPowerOctave は線形周波数ビンのパワー列を 1/3 オクターブ幅で RMS 平滑化する。
+func smoothPowerOctave(power []float64) []float64 {
+	numBins := len(power)
+	prefix := make([]float64, numBins+1)
+	for k, p := range power {
+		prefix[k+1] = prefix[k] + p
+	}
+	out := make([]float64, numBins)
+	for k := 0; k < numBins; k++ {
+		if k == 0 {
+			out[k] = math.Sqrt(math.Max(power[0], 0))
+			continue
+		}
+		lo := int(math.Floor(float64(k) / detailedArraySmoothHalfRatio))
+		hi := int(math.Ceil(float64(k) * detailedArraySmoothHalfRatio))
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= numBins {
+			hi = numBins - 1
+		}
+		avg := (prefix[hi+1] - prefix[lo]) / float64(hi-lo+1)
+		out[k] = math.Sqrt(math.Max(avg, 0))
+	}
+	return out
+}
+
+func clampDetailedGain(mag, rmsElem float64) float64 {
+	if math.IsNaN(mag) || math.IsInf(mag, 0) {
+		return directivityFloor
+	}
+	if mag > rmsElem {
+		mag = rmsElem
+	}
+	if mag < directivityFloor {
+		mag = directivityFloor
+	}
+	if mag > MaxGain {
+		mag = MaxGain
+	}
+	return mag
+}
+
+// detailedArrayGainAt は単一周波数 f(Hz) における詳細ラインアレイの平滑化・基準化済みゲインを返す。
+func detailedArrayGainAt(f, dist, rolloff, hDeg, vDeg float64, p DirectivityParams) float64 {
+	if !detailedArrayActive(p) {
+		horn := p
+		horn.Mode = DirectivityHorn
+		return DirectivityGain(f, hDeg, vDeg, horn)
+	}
+	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
+	refElems := buildDetailedElems(detailedArrayRefDistM(p.ArrayLengthM), 0, 0, 0, p)
+	if f <= 0 {
+		p0, rmsP0, hornP0 := evalDetailedPowAt(0, elems)
+		r0, refRmsP0, _ := evalDetailedPowAt(0, refElems)
+		ref := math.Max(math.Sqrt(r0), detailedArrayMinRef)
+		refRms := math.Max(math.Sqrt(refRmsP0), detailedArrayMinRef)
+		bound := math.Min(math.Sqrt(hornP0), math.Sqrt(rmsP0)/refRms)
+		return clampDetailedGain(math.Sqrt(p0)/ref, bound)
+	}
+	// 1/3 オクターブ帯域内の対数等間隔サンプルで帯域平滑化(DetailedArraySpectrum と整合)
+	const samples = 7
+	fLo := f / detailedArraySmoothHalfRatio
+	logSpan := math.Log(detailedArraySmoothHalfRatio * detailedArraySmoothHalfRatio)
+	var sumP, sumRmsP, sumHornP, sumRefP, sumRefRmsP float64
+	for i := 0; i < samples; i++ {
+		fi := fLo * math.Exp(logSpan*float64(i)/float64(samples-1))
+		cp, rmsP, hornP := evalDetailedPowAt(fi, elems)
+		rp, refRmsP, _ := evalDetailedPowAt(fi, refElems)
+		sumP += cp
+		sumRmsP += rmsP
+		sumHornP += hornP
+		sumRefP += rp
+		sumRefRmsP += refRmsP
+	}
+	mag := math.Sqrt(sumP / samples)
+	rmsElem := math.Sqrt(sumRmsP / samples)
+	hornRms := math.Sqrt(sumHornP / samples)
+	ref := math.Max(math.Sqrt(sumRefP/samples), detailedArrayMinRef)
+	refRms := math.Max(math.Sqrt(sumRefRmsP/samples), detailedArrayMinRef)
+	bound := math.Min(hornRms, rmsElem/refRms)
+	return clampDetailedGain(mag/ref, bound)
+}
+
+// DetailedArraySpectrum は 0〜Nyquist の numBins 個の周波数ビンにおける PA 指向性ゲインを返す。
+// line-array-detailed かつ 2 素子以上・正の全長のとき、素子幾何を1回だけ計算してから
+// 各周波数ビンの複素和(音速 343 m/s の伝搬位相差・個別向き・相対距離減衰・素子開口 sinc)を求め、
+// 1/3 オクターブ帯域平滑化・基準化・安全下限/上限を適用する。
+// N<=1 または全長<=0 のときは単一ホーンと同一の応答を返す。
+func DetailedArraySpectrum(dist, rolloff, hDeg, vDeg float64, p DirectivityParams, sr, numBins int) []float64 {
+	if numBins <= 0 || sr <= 0 {
+		return nil
+	}
+	out := make([]float64, numBins)
+	df := 0.0
+	if numBins > 1 {
+		df = float64(sr) / float64(2*(numBins-1))
+	}
+	if !detailedArrayActive(p) {
+		fallback := p
+		if p.Mode == DirectivityLineArrayDetailed {
+			fallback.Mode = DirectivityHorn
+		}
+		for k := 0; k < numBins; k++ {
+			out[k] = DirectivityGain(float64(k)*df, hDeg, vDeg, fallback)
+		}
+		return out
+	}
+
+	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
+	refElems := buildDetailedElems(detailedArrayRefDistM(p.ArrayLengthM), 0, 0, 0, p)
+
+	powRaw := make([]float64, numBins)
+	rmsPow := make([]float64, numBins)
+	hornPow := make([]float64, numBins)
+	refPow := make([]float64, numBins)
+	refRmsPow := make([]float64, numBins)
+	for k := 0; k < numBins; k++ {
+		f := float64(k) * df
+		powRaw[k], rmsPow[k], hornPow[k] = evalDetailedPowAt(f, elems)
+		refPow[k], refRmsPow[k], _ = evalDetailedPowAt(f, refElems)
+	}
+	magSmooth := smoothPowerOctave(powRaw)
+	rmsSmooth := smoothPowerOctave(rmsPow)
+	hornSmooth := smoothPowerOctave(hornPow)
+	refSmooth := smoothPowerOctave(refPow)
+	refRmsSmooth := smoothPowerOctave(refRmsPow)
+	for k := 0; k < numBins; k++ {
+		ref := math.Max(refSmooth[k], detailedArrayMinRef)
+		refRms := math.Max(refRmsSmooth[k], detailedArrayMinRef)
+		bound := math.Min(hornSmooth[k], rmsSmooth[k]/refRms)
+		out[k] = clampDetailedGain(magSmooth[k]/ref, bound)
+	}
+	return out
 }
 
 // arrayVertFactor は簡易ラインアレイの垂直方向の振幅係数(正面=1.0)。
@@ -151,9 +452,17 @@ func arrayVertFactor(f, vRad float64, p DirectivityParams, halfV float64) float6
 }
 
 // DirectivityGain は周波数 f(Hz)・軸外し角 (hDeg, vDeg) での PA 指向性ゲイン(線形、directivityFloor〜1.0)。
+// line-array-detailed の場合は基準距離での平滑化・基準化済みゲインを返す(有限距離の計算は
+// DetailedArraySpectrum / CombineFIRs / DirectStream を使用する)。
 func DirectivityGain(f, hDeg, vDeg float64, p DirectivityParams) float64 {
 	if !p.Active() {
 		return 1.0
+	}
+	if p.Mode == DirectivityLineArrayDetailed {
+		if detailedArrayActive(p) {
+			return detailedArrayGainAt(f, detailedArrayRefDistM(p.ArrayLengthM), 1.0, hDeg, vDeg, p)
+		}
+		p.Mode = DirectivityHorn
 	}
 	hRad := math.Mod(hDeg+540, 360) - 180
 	hRad *= math.Pi / 180
@@ -192,6 +501,9 @@ func DirectivityFIR(hDeg, vDeg float64, p DirectivityParams, sr int) []float32 {
 	if !p.Active() {
 		return nil
 	}
+	if p.Mode == DirectivityLineArrayDetailed {
+		return combineFIRsWithRolloff(detailedArrayRefDistM(p.ArrayLengthM), 1.0, 0, AirComp{}, hDeg, vDeg, p, sr)
+	}
 	return designFIR(sr, dirTaps, false, func(f float64) float64 {
 		return DirectivityAttnDb(f, hDeg, vDeg, p)
 	})
@@ -202,6 +514,12 @@ func DirectivityFIR(hDeg, vDeg float64, p DirectivityParams, sr int) []float32 {
 // 指向性が有効なときは長さ dirTaps、直流正規化なし(群遅延 (dirTaps-1)/2)。
 // 空気吸収が無効でも指向性が有効な場合は指向性だけのFIRを返す。
 func CombineFIRs(dist, airScale float64, comp AirComp, hDeg, vDeg float64, dir DirectivityParams, sr int) []float32 {
+	return combineFIRsWithRolloff(dist, 1.0, airScale, comp, hDeg, vDeg, dir, sr)
+}
+
+// combineFIRsWithRolloff は距離減衰指数 rolloff を指定して空気吸収(＋FOH補正)と PA 指向性を
+// 1本の線形位相FIRにまとめる。line-array-detailed 以外のモードは従来とビット一致。
+func combineFIRsWithRolloff(dist, rolloff, airScale float64, comp AirComp, hDeg, vDeg float64, dir DirectivityParams, sr int) []float32 {
 	airOn := dist > 0 && airScale > 0
 	dirOn := dir.Active()
 	if !airOn && !dirOn {
@@ -210,6 +528,25 @@ func CombineFIRs(dist, airScale float64, comp AirComp, hDeg, vDeg float64, dir D
 	if !dirOn {
 		// 従来どおりの空気吸収(＋補正)FIRとビット一致
 		return AirFIRComp(dist, airScale, comp, sr)
+	}
+	if dir.Mode == DirectivityLineArrayDetailed {
+		if !detailedArrayActive(dir) {
+			// N<=1 または全長<=0 は単一ホーンとビット一致
+			dir.Mode = DirectivityHorn
+		} else {
+			gains := DetailedArraySpectrum(dist, rolloff, hDeg, vDeg, dir, sr, airGrid/2+1)
+			return designFIRMag(sr, dirTaps, false, func(k int, f float64) float64 {
+				mag := gains[k]
+				if airOn {
+					attn := math.Min(airScale*AirAbsorptionDbPerM(f)*dist, airMaxAttnDb)
+					if comp.active(airScale) {
+						attn -= comp.BoostDb(f, airScale)
+					}
+					mag *= math.Pow(10, -attn/20)
+				}
+				return mag
+			})
+		}
 	}
 	return designFIR(sr, dirTaps, false, func(f float64) float64 {
 		attn := 0.0

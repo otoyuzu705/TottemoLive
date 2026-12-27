@@ -82,7 +82,7 @@ var specs = []ParamSpec{
 	advanced(f("spatial.airCompensationMaxDb", "空気吸収の補正の上限", "spatial", "dB", 0, 18, 0.5, 12)),
 	f("spatial.directLevelDb", "直接音レベル", "spatial", "dB", -12, 6, 0.5, 1.5),
 	{Path: "spatial.paDirectivity", Label: "PA指向性", Group: "spatial", Kind: KindEnum,
-		Options: []string{"omni", "horn", "line-array"}, Default: 0, Scale: "linear"},
+		Options: []string{"omni", "horn", "line-array", "line-array-detailed"}, Default: 0, Scale: "linear"},
 	advanced(f("spatial.paHorizDeg", "PA水平指向角", "spatial", "°", 40, 160, 5, 90)),
 	advanced(f("spatial.paVertDeg", "PA垂直指向角", "spatial", "°", 20, 120, 5, 60)),
 	advanced(ParamSpec{Path: "spatial.arrayElements", Label: "ラインアレイ素子数", Group: "spatial", Kind: KindInt, Unit: "本",

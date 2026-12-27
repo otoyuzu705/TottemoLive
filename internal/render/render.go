@@ -195,7 +195,7 @@ func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
 	if !d.Active() {
 		return spatial.DirectivityParams{Mode: spatial.DirectivityOmni}
 	}
-	if d.Mode != spatial.DirectivityLineArray {
+	if d.Mode != spatial.DirectivityLineArray && d.Mode != spatial.DirectivityLineArrayDetailed {
 		d.ArrayElements, d.ArrayLengthM, d.ArraySplayDeg = 0, 0, 0
 	}
 	return d

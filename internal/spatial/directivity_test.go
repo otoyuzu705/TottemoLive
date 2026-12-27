@@ -346,3 +346,383 @@ func TestDirectivityContinuityAtPoles(t *testing.T) {
 		}
 	}
 }
+
+func TestDetailedArrayGeometry(t *testing.T) {
+	// splay = 0: 直線配置、上下対称、区間中央
+	pStraight := DirectivityParams{
+		Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+		ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 0,
+	}
+	elems0 := buildDetailedElems(10, 0.55, 0, 0, pStraight)
+	if len(elems0) != 8 {
+		t.Fatalf("got %d elems, want 8", len(elems0))
+	}
+	for i, e := range elems0 {
+		wantU := (float64(i)+0.5)/8.0 - 0.5
+		if math.Abs(e.pu-wantU*2.4) > 1e-12 || e.pf != 0 || e.alphaRad != 0 {
+			t.Errorf("straight elem[%d]: pf=%g pu=%g alpha=%g, want pf=0 pu=%g alpha=0", i, e.pf, e.pu, e.alphaRad, wantU*2.4)
+		}
+	}
+
+	// splay > 0: 上下対称の円弧、中央が原点、上下端ほど後退(pf < 0)、splay=0 との連続性
+	pCurved := pStraight
+	pCurved.ArraySplayDeg = 20
+	elemsC := buildDetailedElems(10, 0.55, 0, 0, pCurved)
+	r := 2.4 / (20 * math.Pi / 180)
+	for i := 0; i < 4; i++ {
+		lo, hi := elemsC[i], elemsC[7-i]
+		if math.Abs(lo.pf-hi.pf) > 1e-12 || math.Abs(lo.pu+hi.pu) > 1e-12 || math.Abs(lo.alphaRad+hi.alphaRad) > 1e-12 {
+			t.Errorf("curved arc asymmetric at pair (%d,%d): lo=(%g,%g,%g) hi=(%g,%g,%g)",
+				i, 7-i, lo.pf, lo.pu, lo.alphaRad, hi.pf, hi.pu, hi.alphaRad)
+		}
+		// 円弧中心 (-r, 0) からの半径が R に一致
+		radErr := math.Abs(math.Hypot(lo.pf+r, lo.pu) - r)
+		if radErr > 1e-12 {
+			t.Errorf("elem[%d] off circle by %g m", i, radErr)
+		}
+	}
+	// 上下端ほど後退(pf が負で絶対値が大きくなる)
+	if !(elemsC[0].pf < elemsC[1].pf && elemsC[1].pf < elemsC[2].pf && elemsC[2].pf < elemsC[3].pf && elemsC[3].pf < 0) {
+		t.Errorf("outer elements should recede backward: pf=[%.5f, %.5f, %.5f, %.5f]",
+			elemsC[0].pf, elemsC[1].pf, elemsC[2].pf, elemsC[3].pf)
+	}
+	// 奇数素子の中央素子は原点(0, 0)、角度0
+	pOdd := pCurved
+	pOdd.ArrayElements = 7
+	elemsO := buildDetailedElems(10, 0.55, 0, 0, pOdd)
+	if math.Abs(elemsO[3].pf) > 1e-15 || math.Abs(elemsO[3].pu) > 1e-15 || math.Abs(elemsO[3].alphaRad) > 1e-15 {
+		t.Errorf("odd center elem not at origin: pf=%g pu=%g alpha=%g", elemsO[3].pf, elemsO[3].pu, elemsO[3].alphaRad)
+	}
+	// 極小スプレイの連続性
+	pTiny := pStraight
+	pTiny.ArraySplayDeg = 1e-5
+	elemsT := buildDetailedElems(10, 0.55, 0, 0, pTiny)
+	for i := range elemsT {
+		if math.Abs(elemsT[i].pf-elems0[i].pf) > 1e-6 || math.Abs(elemsT[i].pu-elems0[i].pu) > 1e-6 {
+			t.Errorf("tiny splay discontinuous at %d: (%g,%g) vs (%g,%g)", i, elemsT[i].pf, elemsT[i].pu, elems0[i].pf, elems0[i].pu)
+		}
+	}
+}
+
+func TestDetailedArrayOneElementMatchesHorn(t *testing.T) {
+	const sr = 48000
+	horn := DirectivityParams{Mode: DirectivityHorn, HorizDeg: 90, VertDeg: 60}
+	for _, tc := range []struct {
+		name string
+		p    DirectivityParams
+	}{
+		{"N=1", DirectivityParams{Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60, ArrayElements: 1, ArrayLengthM: 2.4, ArraySplayDeg: 10}},
+		{"L=0", DirectivityParams{Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60, ArrayElements: 8, ArrayLengthM: 0, ArraySplayDeg: 10}},
+	} {
+		for _, f := range []float64{80, 500, 2000, 8000} {
+			got := DirectivityGain(f, 35, 18, tc.p)
+			want := DirectivityGain(f, 35, 18, horn)
+			if got != want {
+				t.Errorf("%s gain %.0f Hz: got %v, want %v", tc.name, f, got, want)
+			}
+			if DirectivityAttnDb(f, 35, 18, tc.p) != DirectivityAttnDb(f, 35, 18, horn) {
+				t.Errorf("%s attn %.0f Hz mismatch", tc.name, f)
+			}
+		}
+		fGot := CombineFIRs(12, 1, AirComp{RefDistM: 15, Amount: 0.5, MaxBoostDb: 9}, 35, 18, tc.p, sr)
+		fWant := CombineFIRs(12, 1, AirComp{RefDistM: 15, Amount: 0.5, MaxBoostDb: 9}, 35, 18, horn, sr)
+		if idx, ok := equalSlices(fGot, fWant); !ok {
+			t.Errorf("%s CombineFIRs differs from horn at tap %d", tc.name, idx)
+		}
+		dfGot := DirectivityFIR(35, 18, tc.p, sr)
+		dfWant := DirectivityFIR(35, 18, horn, sr)
+		if idx, ok := equalSlices(dfGot, dfWant); !ok {
+			t.Errorf("%s DirectivityFIR differs from horn at tap %d", tc.name, idx)
+		}
+	}
+	// DirectStream でもビット一致
+	set, _ := LoadSet(BrownDudaName, sr, SetOptions{HeadShadow: 1})
+	in := make([]float32, 2048)
+	for i := range in {
+		in[i] = float32(math.Sin(2 * math.Pi * 1500 * float64(i) / sr))
+	}
+	p1 := DirectivityParams{Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60, ArrayElements: 1, ArrayLengthM: 2.4, ArraySplayDeg: 12}
+	out1, err := Direct(context.Background(), in, sr, 12, 20, -5, set, DirectParams{Rolloff: 0.55, AirAbsorption: 1, Directivity: p1, HorizAngleDeg: 30, VertAngleDeg: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outH, err := Direct(context.Background(), in, sr, 12, 20, -5, set, DirectParams{Rolloff: 0.55, AirAbsorption: 1, Directivity: horn, HorizAngleDeg: 30, VertAngleDeg: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx, ok := equalSlices(out1[0], outH[0]); !ok {
+		t.Errorf("DirectStream N=1 L channel differs from horn at %d", idx)
+	}
+	if idx, ok := equalSlices(out1[1], outH[1]); !ok {
+		t.Errorf("DirectStream N=1 R channel differs from horn at %d", idx)
+	}
+}
+
+func TestDetailedArrayQuantitative(t *testing.T) {
+	const sr = 48000
+	const numBins = airGrid/2 + 1
+	df := float64(sr) / airGrid
+	binDb := func(spec []float64, f float64) float64 {
+		k := int(math.Round(f / df))
+		if k >= len(spec) {
+			k = len(spec) - 1
+		}
+		return 20 * math.Log10(spec[k])
+	}
+	base := DirectivityParams{
+		Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+		ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4,
+	}
+	horn := DirectivityParams{Mode: DirectivityHorn, HorizDeg: 90, VertDeg: 60}
+
+	// 1. 距離依存ログ(中心距離減衰の二重適用なし確認含む)
+	t.Log("--- Distance dependence (N=8, L=2.4m, splay=4°, rolloff=0.55) ---")
+	for _, v := range []float64{0, 10} {
+		for _, d := range []float64{2, 5, 10, 20, 40} {
+			s := DetailedArraySpectrum(d, 0.55, 0, v, base, sr, numBins)
+			t.Logf("v=%2.0f° d=%2.0fm: 200Hz=%+.2fdB 1kHz=%+.2fdB 4kHz=%+.2fdB 8kHz=%+.2fdB 16kHz=%+.2fdB",
+				v, d, binDb(s, 200), binDb(s, 1000), binDb(s, 4000), binDb(s, 8000), binDb(s, 16000))
+		}
+	}
+	// 正面 100 Hz 付近は距離が変わっても指向性スペクトル自体はおおよそ 0 dB(二重減衰なし)
+	s10 := DetailedArraySpectrum(10, 1.0, 0, 0, base, sr, numBins)
+	s30 := DetailedArraySpectrum(30, 1.0, 0, 0, base, sr, numBins)
+	if math.Abs(binDb(s10, 100)) > 0.5 || math.Abs(binDb(s30, 100)) > 0.5 {
+		t.Errorf("double distance attenuation suspected at 100 Hz: d=10m %+.2f dB, d=30m %+.2f dB", binDb(s10, 100), binDb(s30, 100))
+	}
+	// 近距離(2m)と遠距離(20m)で高域または軸外しの応答差が出る
+	sNear := DetailedArraySpectrum(2, 0.55, 0, 0, base, sr, numBins)
+	sFar := DetailedArraySpectrum(20, 0.55, 0, 0, base, sr, numBins)
+	if math.Abs(binDb(sNear, 4000)-binDb(sFar, 4000)) < 0.2 {
+		t.Errorf("expected finite-distance difference at 4 kHz: near=%.2f dB far=%.2f dB", binDb(sNear, 4000), binDb(sFar, 4000))
+	}
+	// 正面高域(8kHz, 16kHz)が消失しないこと
+	if binDb(s10, 8000) < -3.0 || binDb(s10, 16000) < -3.0 {
+		t.Errorf("on-axis HF collapsed at d=10m: 8kHz=%.2f dB 16kHz=%.2f dB", binDb(s10, 8000), binDb(s10, 16000))
+	}
+
+	// 2. 軸外し応答(垂直・水平・背面)
+	t.Log("--- Off-axis vertical (d=15m, h=0°, splay=4°) ---")
+	for _, v := range []float64{0, 5, 10, 20, 40} {
+		s := DetailedArraySpectrum(15, 0.55, 0, v, base, sr, numBins)
+		t.Logf("v=%2.0f°: 200Hz=%+.2fdB 1kHz=%+.2fdB 2kHz=%+.2fdB 4kHz=%+.2fdB 8kHz=%+.2fdB",
+			v, binDb(s, 200), binDb(s, 1000), binDb(s, 2000), binDb(s, 4000), binDb(s, 8000))
+	}
+	sV0 := DetailedArraySpectrum(15, 0.55, 0, 0, base, sr, numBins)
+	sV20 := DetailedArraySpectrum(15, 0.55, 0, 20, base, sr, numBins)
+	hornV20 := 20 * math.Log10(DirectivityGain(4000, 0, 20, horn))
+	if binDb(sV20, 4000) >= hornV20-2.0 {
+		t.Errorf("detailed line array should beam narrower vertically than horn at 4 kHz/20°: arr=%.2f horn=%.2f", binDb(sV20, 4000), hornV20)
+	}
+	if binDb(sV20, 4000) >= binDb(sV0, 4000)-6.0 {
+		t.Errorf("detailed line array 20° vertical off-axis drop too weak: 0°=%.2f 20°=%.2f", binDb(sV0, 4000), binDb(sV20, 4000))
+	}
+
+	t.Log("--- Off-axis horizontal (d=15m, v=0°, splay=4°) ---")
+	for _, h := range []float64{0, 45, 90, 180} {
+		s := DetailedArraySpectrum(15, 0.55, h, 0, base, sr, numBins)
+		t.Logf("h=%3.0f°: 200Hz=%+.2fdB 1kHz=%+.2fdB 4kHz=%+.2fdB 8kHz=%+.2fdB",
+			h, binDb(s, 200), binDb(s, 1000), binDb(s, 4000), binDb(s, 8000))
+	}
+	sH45 := DetailedArraySpectrum(15, 0.55, 45, 0, base, sr, numBins)
+	if math.Abs(binDb(sH45, 8000)+6.0) > 1.0 {
+		t.Errorf("horizontal 45° 8 kHz: %.2f dB, want ~-6 dB", binDb(sH45, 8000))
+	}
+	sH180 := DetailedArraySpectrum(15, 0.55, 180, 0, base, sr, numBins)
+	if g := binDb(sH180, 8000); g > -23.0 || g < directivityFloorDb-0.05 {
+		t.Errorf("rear 180° 8 kHz: %.2f dB, want near floor %.1f dB", g, directivityFloorDb)
+	}
+
+	// 3. 素子間干渉・帯域平滑化と素子数
+	t.Log("--- Element count & smoothing (d=15m, splay=4°) ---")
+	elems := buildDetailedElems(15, 0.55, 0, 12, base)
+	rawPow := make([]float64, numBins)
+	for k := 0; k < numBins; k++ {
+		rawPow[k], _, _ = evalDetailedPowAt(float64(k)*df, elems)
+	}
+	smMag := smoothPowerOctave(rawPow)
+	rawMinDb, smMinDb := 0.0, 0.0
+	for k := int(1000 / df); k <= int(12000/df); k++ {
+		rd := 20 * math.Log10(math.Max(math.Sqrt(rawPow[k]), 1e-6))
+		sd := 20 * math.Log10(math.Max(smMag[k], 1e-6))
+		if rd < rawMinDb {
+			rawMinDb = rd
+		}
+		if sd < smMinDb {
+			smMinDb = sd
+		}
+	}
+	t.Logf("1-12 kHz notch floor at v=12°: raw min=%.2f dB, 1/3-oct smoothed min=%.2f dB", rawMinDb, smMinDb)
+	if smMinDb <= rawMinDb {
+		t.Errorf("smoothing should fill deep comb notches: raw=%.2f smoothed=%.2f", rawMinDb, smMinDb)
+	}
+	for _, n := range []int{1, 2, 4, 8, 16} {
+		p := base
+		p.ArrayElements = n
+		s0 := DetailedArraySpectrum(15, 0.55, 0, 0, p, sr, numBins)
+		s15 := DetailedArraySpectrum(15, 0.55, 0, 15, p, sr, numBins)
+		t.Logf("N=%2d: on-axis 4kHz=%+.2fdB 12kHz=%+.2fdB | v=15° 4kHz=%+.2fdB",
+			n, binDb(s0, 4000), binDb(s0, 12000), binDb(s15, 4000))
+		hfLimit := -3.0
+		if n == 2 {
+			// N=2・L=2.4m では各箱が 1.2m の剛体開口となり、15m では 12kHz の指向角ずれでわずかに減衰する
+			hfLimit = -8.0
+		}
+		if binDb(s0, 12000) < hfLimit {
+			t.Errorf("N=%d on-axis 12 kHz collapsed: %.2f dB (want >= %.1f dB)", n, binDb(s0, 12000), hfLimit)
+		}
+	}
+
+	// 4. 開き角(splay)効果
+	t.Log("--- Splay angle (d=15m, N=8, L=2.4m) ---")
+	var s12BySplay []float64
+	for _, sp := range []float64{0, 4, 10, 20, 30} {
+		p := base
+		p.ArraySplayDeg = sp
+		s0 := DetailedArraySpectrum(15, 0.55, 0, 0, p, sr, numBins)
+		s12 := DetailedArraySpectrum(15, 0.55, 0, 12, p, sr, numBins)
+		s12BySplay = append(s12BySplay, binDb(s12, 4000))
+		t.Logf("splay=%2.0f°: v=0° 4kHz=%+.2fdB | v=12° 1kHz=%+.2fdB 4kHz=%+.2fdB 8kHz=%+.2fdB",
+			sp, binDb(s0, 4000), binDb(s12, 1000), binDb(s12, 4000), binDb(s12, 8000))
+	}
+	if s12BySplay[4] <= s12BySplay[0]+3.0 {
+		t.Errorf("splay=30° should clearly widen 4 kHz coverage at v=12° vs splay=0°: 30°=%.2f 0°=%.2f", s12BySplay[4], s12BySplay[0])
+	}
+}
+
+func TestDetailedArrayFIRAndTiming(t *testing.T) {
+	const sr = 48000
+	dir := DirectivityParams{
+		Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+		ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4,
+	}
+	// FIR 対称性・長さ・目標振幅一致(空気吸収併用含む)
+	spec := DetailedArraySpectrum(20, 1.0, 25, 12, dir, sr, airGrid/2+1)
+	fir := CombineFIRs(20, 1.0, AirComp{}, 25, 12, dir, sr)
+	if len(fir) != dirTaps {
+		t.Fatalf("len=%d, want %d", len(fir), dirTaps)
+	}
+	for i := 0; i < len(fir)/2; i++ {
+		if math.Abs(float64(fir[i]-fir[len(fir)-1-i])) > 1e-6 {
+			t.Fatalf("FIR not symmetric at tap %d", i)
+		}
+	}
+	df := float64(sr) / airGrid
+	for _, f := range []float64{500, 1000, 2000, 4000, 8000} {
+		k := int(math.Round(f / df))
+		want := 20*math.Log10(spec[k]) - math.Min(AirAbsorptionDbPerM(float64(k)*df)*20, airMaxAttnDb)
+		got := firResponseDb(fir, float64(k)*df, sr)
+		t.Logf("FIR+air %.0f Hz: got=%.2f dB want=%.2f dB (diff=%.2f)", f, got, want, got-want)
+		if math.Abs(got-want) > 2.0 {
+			t.Errorf("FIR+air %.0f Hz mismatch: got=%.2f want=%.2f", f, got, want)
+		}
+	}
+
+	// 中心の HRTF と伝搬時刻を維持し、中心距離減衰が二重適用されないこと
+	imp := make([]float32, 64)
+	imp[0] = 1
+	synSet, _ := LoadSet(SyntheticName, sr, SetOptions{HeadShadow: 1})
+	base, err := Direct(context.Background(), imp, sr, 34.3, 30, 0, synSet, DirectParams{Rolloff: 0.55})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withDet, err := Direct(context.Background(), imp, sr, 34.3, 30, 0, synSet, DirectParams{
+		Rolloff: 0.55, Directivity: dir, HorizAngleDeg: 0, VertAngleDeg: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := peakIndex(withDet[0]) - peakIndex(base[0]); d < -2 || d > 2 {
+		t.Errorf("detailed array shifted arrival L by %d samples (want ±2)", d)
+	}
+	if d := peakIndex(withDet[1]) - peakIndex(base[1]); d < -2 || d > 2 {
+		t.Errorf("detailed array shifted arrival R by %d samples (want ±2)", d)
+	}
+	// 左右比が中心 HRTF と整合すること
+	ratioBase := energy(base[1]) / energy(base[0])
+	ratioDet := energy(withDet[1]) / energy(withDet[0])
+	if math.Abs(ratioDet/ratioBase-1.0) > 0.1 {
+		t.Errorf("center HRTF L/R ratio shifted: det=%.3f base=%.3f", ratioDet, ratioBase)
+	}
+	// 低域(200Hz)の DirectStream ゲインが Gain(d, rolloff) と一致(二重減衰なし)
+	tone := make([]float32, 8192)
+	for i := range tone {
+		tone[i] = float32(math.Sin(2 * math.Pi * 200 * float64(i) / sr))
+	}
+	t10, _ := Direct(context.Background(), tone, sr, 10, 0, 0, synSet, DirectParams{Rolloff: 1.0, Directivity: dir, HorizAngleDeg: 0, VertAngleDeg: 0})
+	t20, _ := Direct(context.Background(), tone, sr, 20, 0, 0, synSet, DirectParams{Rolloff: 1.0, Directivity: dir, HorizAngleDeg: 0, VertAngleDeg: 0})
+	levelRatioDb := 10 * math.Log10(energy(t20[0])/energy(t10[0]))
+	t.Logf("DirectStream 200Hz 20m/10m (rolloff=1): %+.2f dB (want ~-6.0 dB)", levelRatioDb)
+	if math.Abs(levelRatioDb+6.0) > 0.8 {
+		t.Errorf("unexpected distance scaling (double attenuation?): %+.2f dB", levelRatioDb)
+	}
+}
+
+func TestDetailedArrayExtremeSafety(t *testing.T) {
+	const sr = 48000
+	const numBins = airGrid/2 + 1
+	cases := []struct {
+		name      string
+		d, ro     float64
+		h, v      float64
+		n         int
+		l, splay  float64
+		hor, vert float64
+	}{
+		{"ultra-close zero", 0, 0.55, 0, 0, 8, 2.4, 4, 90, 60},
+		{"ultra-close 1mm", 0.001, 1.0, 20, -10, 8, 2.4, 15, 90, 60},
+		{"ultra-close 10cm", 0.1, 1.5, 90, 45, 16, 8.0, 30, 40, 20},
+		{"rear 180", 10, 0.55, 180, 0, 8, 2.4, 4, 90, 60},
+		{"wrapped huge angles", 15, 0.55, 540, -120, 8, 2.4, 300, 160, 120},
+		{"negative splay", 15, 0.55, 0, 10, 8, 2.4, -20, 90, 60},
+		{"max splay 170", 5, 0.55, 0, 60, 16, 4.0, 170, 90, 60},
+		{"NaN/Inf inputs", math.NaN(), math.Inf(1), math.NaN(), math.Inf(-1), 8, 2.4, math.NaN(), math.NaN(), math.Inf(1)},
+		{"extreme rolloff", 2, 1.5, 0, -40, 8, 2.4, 20, 90, 60},
+	}
+	for _, c := range cases {
+		p := DirectivityParams{
+			Mode: DirectivityLineArrayDetailed, HorizDeg: c.hor, VertDeg: c.vert,
+			ArrayElements: c.n, ArrayLengthM: c.l, ArraySplayDeg: c.splay,
+		}
+		spec := DetailedArraySpectrum(c.d, c.ro, c.h, c.v, p, sr, numBins)
+		if len(spec) != numBins {
+			t.Fatalf("%s: len=%d, want %d", c.name, len(spec), numBins)
+		}
+		for k, g := range spec {
+			if math.IsNaN(g) || math.IsInf(g, 0) || g < directivityFloor-1e-12 || g > MaxGain+1e-12 {
+				t.Fatalf("%s bin %d invalid gain: %v", c.name, k, g)
+			}
+		}
+		fir := CombineFIRs(c.d, 1, AirComp{}, c.h, c.v, p, sr)
+		for i, v := range fir {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%s FIR tap %d invalid: %v", c.name, i, v)
+			}
+		}
+	}
+	// 極付近(±90°)で水平角 0°↔180° の連続性
+	p := DirectivityParams{Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60, ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4}
+	for _, v := range []float64{-90, 90} {
+		a := DetailedArraySpectrum(10, 0.55, 0, v, p, sr, 257)
+		b := DetailedArraySpectrum(10, 0.55, 180, v, p, sr, 257)
+		for k := range a {
+			if math.Abs(a[k]-b[k]) > 1e-12 {
+				t.Errorf("pole v=%.0f bin %d depends on hDeg: %v vs %v", v, k, a[k], b[k])
+				break
+			}
+		}
+	}
+	// nadir 通過の連続性
+	aim := SpeakerAim{YawDeg: 0, TiltDeg: -10}
+	h1, v1 := SpeakerLocalAngles(0, 0, 8, aim, 0, -1.15, 1.2)
+	h2, v2 := SpeakerLocalAngles(0, 0, 8, aim, 0, -1.25, 1.2)
+	s1 := DetailedArraySpectrum(6.8, 0.55, h1, v1, p, sr, 257)
+	s2 := DetailedArraySpectrum(6.8, 0.55, h2, v2, p, sr, 257)
+	for _, f := range []float64{500, 2000, 8000} {
+		k := int(math.Round(f / (float64(sr) / 512)))
+		diff := 20 * math.Log10(s2[k]/s1[k])
+		if math.Abs(diff) > 1.0 {
+			t.Errorf("nadir jump at %.0f Hz: %.2f dB", f, diff)
+		}
+	}
+}

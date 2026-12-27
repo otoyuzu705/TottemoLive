@@ -101,11 +101,22 @@ func designAirFIR(sr int, attnDb func(f float64) float64) []float32 {
 // 周波数サンプリングで設計してHann窓を掛けて作る。normDC が true のときは窓による直流ゲインのずれを戻す
 // (空気吸収のように低域がほぼ平坦なフィルタ向け。指向性のように低域で大きく下がるフィルタでは false にする)。
 func designFIR(sr, taps int, normDC bool, attnDb func(f float64) float64) []float32 {
+	return designFIRMag(sr, taps, normDC, func(_ int, f float64) float64 {
+		return math.Pow(10, -attnDb(f)/20)
+	})
+}
+
+// designFIRMag は、片側FFTビン(0〜ナイキスト)の振幅 magAt(k, f) を持つ線形位相FIR(長さ taps、奇数を想定)を、
+// 周波数サンプリングで設計してHann窓を掛けて作る。
+func designFIRMag(sr, taps int, normDC bool, magAt func(k int, f float64) float64) []float32 {
 	// 周波数応答(振幅)を、0〜ナイキストの片側のbinに並べる。位相はゼロ(あとで中心にずらして線形位相にする)
 	spec := make([]complex128, airGrid/2+1)
 	for k := range spec {
-		attn := attnDb(float64(k) * float64(sr) / airGrid)
-		spec[k] = complex(math.Pow(10, -attn/20), 0)
+		m := magAt(k, float64(k)*float64(sr)/airGrid)
+		if math.IsNaN(m) || math.IsInf(m, 0) || m < 0 {
+			m = 0
+		}
+		spec[k] = complex(m, 0)
 	}
 	imp := fourier.NewFFT(airGrid).Sequence(nil, spec) // ゼロ位相のインパルス応答(循環)。正規化は airGrid で割る
 	h := make([]float32, taps)
