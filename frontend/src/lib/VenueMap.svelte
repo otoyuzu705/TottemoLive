@@ -49,6 +49,7 @@
     | { kind: 'sideListener' }
     | { kind: 'sideSpeaker'; indices: number[] }
   let drag = $state<Target | null>(null)
+  let dragPointerId: number | null = null
   let tip = $state('')
   const sideCeil = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40)
   const sideSpeakerGroups = $derived(app.proj ? groupSideSpeakers(app.proj.venue.speakers) : [])
@@ -75,13 +76,18 @@
   }
 
   function start(e: PointerEvent, target: Target) {
+    if (dragPointerId !== null) return
+    const isSide = target.kind === 'sideListener' || target.kind === 'sideSpeaker'
+    const captureTarget = isSide ? sideSvg : (e.currentTarget as Element)
+    if (!captureTarget) return
+    captureTarget.setPointerCapture(e.pointerId)
     drag = target
-    ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+    dragPointerId = e.pointerId
     e.preventDefault()
   }
 
   function moveTop(e: PointerEvent) {
-    if (!drag || !app.proj || !svg) return
+    if (!drag || e.pointerId !== dragPointerId || !app.proj || !svg) return
     const { x, y } = toWorld(svg, e)
     if (drag.kind === 'listener') moveListener(x, y)
     else if (drag.kind === 'speaker' || drag.kind === 'sub') movePA(drag.kind, drag.index, x, y)
@@ -98,7 +104,7 @@
   }
 
   function moveSide(e: PointerEvent) {
-    if (!drag || !app.proj || !sideSvg) return
+    if (!drag || e.pointerId !== dragPointerId || !app.proj || !sideSvg) return
     const { x, y } = toWorld(sideSvg, e)
     const z = -y
     if (drag.kind === 'sideListener') {
@@ -113,8 +119,10 @@
     }
   }
 
-  function end() {
+  function end(e: PointerEvent) {
+    if (e.pointerId !== dragPointerId) return
     drag = null
+    dragPointerId = null
   }
 
   function key(e: KeyboardEvent, target: Target) {
@@ -339,6 +347,7 @@
           onpointermove={moveSide}
           onpointerup={end}
           onpointercancel={end}
+          onlostpointercapture={end}
         >
           <!-- 床と天井 -->
           <line x1={-STAGE_DEPTH} y1={0} x2={preset.depthM} y2={0} class="side-floor" stroke-width={sideUnit * 0.25} />
