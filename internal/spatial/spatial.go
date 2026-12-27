@@ -86,16 +86,19 @@ func Direction(lx, ly, lz, yawDeg, px, py, pz float64) (azDeg, elDeg, dist float
 
 // DirectParams は仮想スピーカー1本ぶんの直接音の計算に使うパラメーター。
 type DirectParams struct {
-	Rolloff       float64 // spatial.distanceRolloff
-	AirAbsorption float64 // spatial.airAbsorption
-	AirComp       AirComp // 基準点(FOH)での空気吸収の補正(空なら補正なし)
+	Rolloff       float64           // spatial.distanceRolloff
+	AirAbsorption float64           // spatial.airAbsorption
+	AirComp       AirComp           // 基準点(FOH)での空気吸収の補正(空なら補正なし)
+	Directivity   DirectivityParams // PA指向性・簡易ラインアレイ(Mode が omni/空 なら無効)
+	HorizAngleDeg float64           // スピーカー軸から見たリスナーの水平角(度)
+	VertAngleDeg  float64           // スピーカー軸から見たリスナーの垂直角(度)
 }
 
 // DirectStream は仮想スピーカー1本ぶんの直接音を、入力を区切って順に Process しながら計算する。
-// 距離減衰・空気吸収・伝搬遅延・HRIR畳み込みを通した左右の耳の信号になる(Direct と同じ計算)。
+// 距離減衰・空気吸収・PA指向性・伝搬遅延・HRIR畳み込みを通した左右の耳の信号になる(Direct と同じ計算)。
 // 結果は、全体を一度に計算した場合と、区切り方に依らずビット単位で一致する。
 type DirectStream struct {
-	pad     int // 先頭に入れるゼロの数(伝搬遅延 - 空気吸収の群遅延)
+	pad     int // 先頭に入れるゼロの数(伝搬遅延 - フィルタの群遅延)
 	g       float32
 	started bool
 	conv    *dsp.StreamConvolver
@@ -105,18 +108,18 @@ type DirectStream struct {
 
 // NewDirectStream は、距離 dist(m)・方位 azDeg・仰角 elDeg のスピーカーの直接音を計算する処理器を返す。
 func NewDirectStream(sr int, dist, azDeg, elDeg float64, set Set, p DirectParams) *DirectStream {
-	// 空気吸収(線形位相FIR)の群遅延ぶん、伝搬遅延から引いて、全体の遅れを合わせる(近すぎて引けないぶんは遅れる)
-	air := AirFIRComp(dist, p.AirAbsorption, p.AirComp, sr)
+	// 空気吸収・PA指向性(線形位相FIR)の群遅延ぶん、伝搬遅延から引いて、全体の遅れを合わせる(近すぎて引けないぶんは遅れる)
+	filt := CombineFIRs(dist, p.AirAbsorption, p.AirComp, p.HorizAngleDeg, p.VertAngleDeg, p.Directivity, sr)
 	delay := DelaySamples(dist, sr)
 	lead := 0
-	if air != nil {
+	if filt != nil {
 		lead = min(delay, AirGroupDelay)
 	}
 	h := set.Lookup(azDeg, elDeg)
 	hl, hr := h.L, h.R
-	if air != nil {
-		// 吸収は、距離ごとの小さなFIRなので、HRIRと先に畳み込んで1回の畳み込みにする(長さは512以下に収まる)
-		hl, hr = convolveFIR(h.L, air), convolveFIR(h.R, air)
+	if filt != nil {
+		// 吸収・指向性は、距離・角度ごとの小さなFIRなので、HRIRと先に畳み込んで1回の畳み込みにする(長さは512以下に収まる)
+		hl, hr = convolveFIR(h.L, filt), convolveFIR(h.R, filt)
 	}
 	return &DirectStream{pad: delay - lead, g: float32(Gain(dist, p.Rolloff)), conv: dsp.NewStreamConvolver(hl, hr)}
 }
