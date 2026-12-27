@@ -3,6 +3,8 @@
   import { app } from './store.svelte'
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
+  import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath } from './subArray'
+  import SubArrayEditor from './SubArrayEditor.svelte'
 
   // 音作りパネル。ListParams() の定義から自動生成する。パラメーターを足してもここは変えない。
   const GROUPS: Record<string, string> = {
@@ -17,6 +19,10 @@
   const OPTION_LABELS: Record<string, string> = {
     off: 'オフ',
     on: 'オン',
+    classic: 'クラシック',
+    physical: '物理モデル',
+    foh: '自動 (FOH整合)',
+    manual: '手動',
     synthetic: '合成 (synthetic)',
     'brown-duda': '球形頭部 (Brown–Duda)',
     kemar: '実測 (MIT KEMAR)',
@@ -46,6 +52,14 @@
       .filter((g) => g.all.length > 0),
   )
 
+  const specPaths = $derived(new Set(app.specs.map((s) => s.path)))
+  const subPhysical = $derived(isSubPhysical(app.proj?.sub))
+  const subAlignment = $derived(subAlignmentOf(app.proj?.sub))
+
+  function isDisabledSpec(spec: params.ParamSpec): boolean {
+    return !subPhysical && isSubPhysicalOnlyPath(spec.path)
+  }
+
   /** 既定値。残響は会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
   function defaultOf(spec: params.ParamSpec): number | string {
     if (spec.path.startsWith('reverb.')) {
@@ -57,7 +71,11 @@
   }
 
   function valueOf(spec: params.ParamSpec): number | string {
-    return getPath(app.proj, spec.path)
+    const v = getPath(app.proj, spec.path)
+    if (v === undefined || v === null || (spec.kind === 'enum' && v === '')) {
+      return subDefaultForPath(spec.path) ?? defaultOf(spec)
+    }
+    return v
   }
 
   function changed(spec: params.ParamSpec): boolean {
@@ -136,13 +154,19 @@
           {#if !collapsed[g.id]}
             {#each g.specs as spec (spec.path)}
               {@const v = valueOf(spec)}
-              <div class="row" class:changed={changed(spec)}>
+              {@const disabled = isDisabledSpec(spec)}
+              <div
+                class="row"
+                class:changed={changed(spec)}
+                class:inactive={disabled}
+                title={disabled ? '物理モデル選択時に有効です' : ''}
+              >
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <span class="label" ondblclick={() => reset(spec)} title={`${spec.label}(ダブルクリックで既定値に戻す)`}>
+                <span class="label" ondblclick={() => !disabled && reset(spec)} title={disabled ? `${spec.label}（物理モデル選択時に有効です）` : `${spec.label}(ダブルクリックで既定値に戻す)`}>
                   <i class="dot"></i>{spec.label}
                 </span>
                 {#if spec.kind === 'enum'}
-                  <select value={v as string} onchange={(e) => set(spec, e.currentTarget.value)}>
+                  <select value={v as string} {disabled} onchange={(e) => set(spec, e.currentTarget.value)}>
                     {#each spec.options as o (o)}<option value={o}>{OPTION_LABELS[o] ?? o}</option>{/each}
                   </select>
                 {:else if spec.kind === 'int'}
@@ -151,6 +175,7 @@
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
+                    {disabled}
                     value={v as number}
                     oninput={(e) => set(spec, Math.round(parseFloat(e.currentTarget.value)))}
                     aria-label={spec.label}
@@ -160,6 +185,7 @@
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
+                    {disabled}
                     value={v as number}
                     onchange={(e) => onNumber(spec, e.currentTarget.value)}
                     style="width:6ch"
@@ -171,6 +197,7 @@
                     min="0"
                     max="1"
                     step="0.001"
+                    {disabled}
                     value={toPos(v as number, spec)}
                     oninput={(e) => set(spec, fromPos(parseFloat(e.currentTarget.value), spec))}
                     aria-label={spec.label}
@@ -180,6 +207,7 @@
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
+                    {disabled}
                     value={fmt(v as number, spec)}
                     onchange={(e) => onNumber(spec, e.currentTarget.value)}
                     style={`width:${Math.max(6, decimals(spec.step) + 5)}ch`}
@@ -188,6 +216,19 @@
                 {/if}
               </div>
             {/each}
+            {#if g.id === 'sub'}
+              {#if !subPhysical && (specPaths.has('sub.reflectionMix') || specPaths.has('sub.modeMix') || specPaths.has('sub.alignment'))}
+                <div class="sub-note">※ 反射・定在波・整合方式は「物理モデル」選択時に有効です。</div>
+              {:else if subPhysical && subAlignment === 'manual' && specPaths.has('sub.alignment')}
+                <div class="sub-note">手動モード: FOH自動遅延を行わず、各台設定をそのまま適用します。</div>
+              {/if}
+              <SubArrayEditor
+                hasModelSpec={specPaths.has('sub.model')}
+                hasAlignmentSpec={specPaths.has('sub.alignment')}
+                modelHiddenByAdvanced={specPaths.has('sub.model') && !g.specs.some((s) => s.path === 'sub.model')}
+                alignmentHiddenByAdvanced={specPaths.has('sub.alignment') && !g.specs.some((s) => s.path === 'sub.alignment')}
+              />
+            {/if}
           {/if}
         </div>
       {/each}
@@ -211,6 +252,8 @@
   /* 長い名前は2行までに折り返す(はみ出す分は省略し、全文はツールチップで読める) */
   .label { color: var(--muted); position: relative; padding-left: 10px; cursor: default; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
   .changed .label { color: var(--text); }
+  .inactive { opacity: 0.5; }
+  .sub-note { font-size: 11px; color: var(--muted); line-height: 1.4; margin: 4px 0 2px; padding-left: 10px; }
   .dot { position: absolute; left: 0; top: 50%; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: transparent; }
   .changed .dot { background: var(--warn); }
   .unit { color: var(--muted); font-size: 11px; }
