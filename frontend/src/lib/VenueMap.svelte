@@ -4,6 +4,16 @@
   import { app } from './store.svelte'
   import { clamp } from './format'
   import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView'
+  import {
+    computeLineArrayGeometry,
+    computeSideInsetLayout,
+    effectiveVertBeamDeg as calcEffectiveVertBeamDeg,
+    elementSideQuad,
+    isLineArrayDetailed,
+    isLineArraySingleHorn,
+    polygonPointsAttr,
+    polylinePointsAttr,
+  } from './lineArray'
   import { isSubPhysical, subDelayOf, subGainOf, subPolarityOf } from './subArray'
   import {
     PA_HANDLE_OFFSET_UNITS,
@@ -308,6 +318,39 @@
   let tip = $state('')
   const sideCeil = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40)
   const sideSpeakerGroups = $derived(app.proj ? groupSideSpeakers(app.proj.venue.speakers) : [])
+  const paDetailed = $derived(isLineArrayDetailed(app.proj?.spatial.paDirectivity))
+  const paDetailedSingleHorn = $derived(paDetailed && isLineArraySingleHorn(app.proj?.spatial))
+  let focusedSideSpeakerId = $state('')
+  const detailedGeometries = $derived.by(() => {
+    if (!paDetailed || !app.proj) return []
+    const sp = app.proj.spatial
+    return app.proj.venue.speakers.map((s) => ({
+      speaker: s,
+      geom: computeLineArrayGeometry({
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        aimYawDeg: s.aimYawDeg ?? 0,
+        aimTiltDeg: s.aimTiltDeg ?? 0,
+        arrayElements: sp.arrayElements,
+        arrayLengthM: sp.arrayLengthM,
+        arraySplayDeg: sp.arraySplayDeg,
+      }),
+    }))
+  })
+  const focusedDetail = $derived.by(() => {
+    if (!paDetailed || detailedGeometries.length === 0) return null
+    const found = detailedGeometries.find((d) => d.speaker.id === focusedSideSpeakerId) ?? detailedGeometries[0]
+    return {
+      ...found,
+      layout: computeSideInsetLayout(found.geom, found.speaker.y, found.speaker.z),
+    }
+  })
+  function selectFocusedFromGroup(speakers: readonly project.Speaker[]) {
+    if (speakers.length === 0) return
+    if (speakers.some((s) => s.id === focusedSideSpeakerId)) return
+    focusedSideSpeakerId = speakers[0].id
+  }
   const subBounds = $derived({
     minX: view.x,
     maxX: view.x + view.w,
@@ -493,14 +536,7 @@
   }
 
   function effectiveVertBeamDeg(): number {
-    if (!app.proj) return 60
-    const sp = app.proj.spatial
-    if (sp.paDirectivity === 'omni') return 120
-    if (sp.paDirectivity === 'line-array' && sp.arrayElements > 1) {
-      // 視覚表示用の実効垂直ビーム幅(スプレイ角 + 素子数で絞られた主ローブ)
-      return clamp(Math.max(8, (sp.arraySplayDeg || 0) + 60 / Math.max(sp.arrayElements, 1)), 8, 90)
-    }
-    return sp.paVertDeg || 60
+    return calcEffectiveVertBeamDeg(app.proj?.spatial)
   }
 
   const yawRad = $derived(((app.proj?.listener.yawDeg ?? 0) * Math.PI) / 180)
@@ -755,80 +791,225 @@
       </svg>
     </div>
 
-    <div class="side-wrap">
-      <div class="side-title">側面図(高さ・仰角・{app.proj.reverb.ceilingHeightM > 0 ? `天井 ${app.proj.reverb.ceilingHeightM} m` : '野外'})</div>
-      <div class="box side">
-        <svg
-          bind:this={sideSvg}
-          viewBox={`${sideView.x} ${sideView.y} ${sideView.w} ${sideView.h}`}
-          preserveAspectRatio="xMidYMid meet"
-          role="group"
-          aria-label="会場の側面図"
-          onpointermove={moveSide}
-          onpointerup={end}
-          onpointercancel={end}
-          onlostpointercapture={end}
-        >
-          <!-- 床と天井 -->
-          <line x1={-STAGE_DEPTH} y1={0} x2={preset.depthM} y2={0} class="side-floor" stroke-width={sideUnit * 0.25} />
-          <rect x={-STAGE_DEPTH} y={-1} width={STAGE_DEPTH} height={1} class="stage" />
-          {#if app.proj.reverb.ceilingHeightM > 0}
-            <line x1={-STAGE_DEPTH} y1={-app.proj.reverb.ceilingHeightM} x2={preset.depthM} y2={-app.proj.reverb.ceilingHeightM} class="side-ceiling" stroke-width={sideUnit * 0.2} stroke-dasharray={`${sideUnit} ${sideUnit * 0.6}`} />
-          {/if}
-
-          <!-- PA 垂直指向性コーン + 直達視線 -->
-          {#each app.proj.venue.speakers as s (s.id)}
-            {#if app.proj.spatial.paDirectivity !== 'omni'}
-              <path d={sideConePath(s, preset.depthM * 0.85, effectiveVertBeamDeg())} class="side-cone" />
+    <div class="side-wrap" class:detailed={paDetailed}>
+      <div class="side-title">
+        <span>側面図(高さ・仰角・{app.proj.reverb.ceilingHeightM > 0 ? `天井 ${app.proj.reverb.ceilingHeightM} m` : '野外'})</span>
+        {#if paDetailed}
+          <span class="side-note">扇形は目安{#if paDetailedSingleHorn}（1本のときはホーン相当）{/if}</span>
+        {/if}
+      </div>
+      <div class="side-row">
+        <div class="box side">
+          <svg
+            bind:this={sideSvg}
+            viewBox={`${sideView.x} ${sideView.y} ${sideView.w} ${sideView.h}`}
+            preserveAspectRatio="xMidYMid meet"
+            role="group"
+            aria-label="会場の側面図"
+            onpointermove={moveSide}
+            onpointerup={end}
+            onpointercancel={end}
+            onlostpointercapture={end}
+          >
+            <!-- 床と天井 -->
+            <line x1={-STAGE_DEPTH} y1={0} x2={preset.depthM} y2={0} class="side-floor" stroke-width={sideUnit * 0.25} />
+            <rect x={-STAGE_DEPTH} y={-1} width={STAGE_DEPTH} height={1} class="stage" />
+            {#if app.proj.reverb.ceilingHeightM > 0}
+              <line x1={-STAGE_DEPTH} y1={-app.proj.reverb.ceilingHeightM} x2={preset.depthM} y2={-app.proj.reverb.ceilingHeightM} class="side-ceiling" stroke-width={sideUnit * 0.2} stroke-dasharray={`${sideUnit} ${sideUnit * 0.6}`} />
             {/if}
-            <line x1={s.y} y1={-s.z} x2={app.proj.listener.y} y2={-app.proj.listener.z} class="sight" stroke-width={sideUnit * 0.14} stroke-dasharray={`${sideUnit * 0.5} ${sideUnit * 0.5}`} />
-          {/each}
 
-          <!-- PA つまみ(奥行きと高さが重なる左右はまとめて動かす) -->
-          {#each sideSpeakerGroups as g (g.key)}
-            {@const single = g.speakers.length === 1 ? g.speakers[0] : null}
+            <!-- PA 垂直指向性コーン(詳細時は目安表示) + 直達視線 -->
+            {#each app.proj.venue.speakers as s (s.id)}
+              {#if app.proj.spatial.paDirectivity !== 'omni'}
+                <path
+                  d={sideConePath(s, preset.depthM * 0.85, effectiveVertBeamDeg())}
+                  class="side-cone"
+                  class:guide={paDetailed}
+                  stroke-dasharray={paDetailed ? `${sideUnit * 0.7} ${sideUnit * 0.5}` : undefined}
+                />
+              {/if}
+              <line x1={s.y} y1={-s.z} x2={app.proj.listener.y} y2={-app.proj.listener.z} class="sight" stroke-width={sideUnit * 0.14} stroke-dasharray={`${sideUnit * 0.5} ${sideUnit * 0.5}`} />
+            {/each}
+
+            <!-- ラインアレイ(詳細)の実スケール素子配置 -->
+            {#if paDetailed}
+              {#each detailedGeometries as d (d.speaker.id)}
+                <g class="la-world" aria-hidden="true">
+                  {#if d.geom.arcCurve.length > 1}
+                    <polyline
+                      points={polylinePointsAttr(d.geom.arcCurve)}
+                      class="la-arc"
+                      stroke-width={sideUnit * 0.18}
+                    />
+                  {/if}
+                  {#each d.geom.elements as el (el.index)}
+                    <line
+                      x1={el.world.y}
+                      y1={-el.world.z}
+                      x2={el.world.y + el.fwd.y * sideUnit * 0.95}
+                      y2={-(el.world.z + el.fwd.z * sideUnit * 0.95)}
+                      class="la-ray"
+                      stroke-width={sideUnit * 0.1}
+                    />
+                    <circle
+                      cx={el.world.y}
+                      cy={-el.world.z}
+                      r={sideUnit * 0.24}
+                      class="la-dot"
+                      stroke-width={sideUnit * 0.06}
+                    />
+                  {/each}
+                </g>
+              {/each}
+            {/if}
+
+            <!-- PA つまみ(奥行きと高さが重なる左右はまとめて動かす) -->
+            {#each sideSpeakerGroups as g (g.key)}
+              {@const single = g.speakers.length === 1 ? g.speakers[0] : null}
+              <g
+                class="speaker"
+                role="slider"
+                tabindex="0"
+                aria-label={`スピーカー ${g.names} の高さ`}
+                aria-valuenow={g.z}
+                aria-valuemin="0.5"
+                aria-valuemax={sideCeil}
+                aria-valuetext={`${g.z.toFixed(1)} m`}
+                onpointerdown={(e) => {
+                  selectFocusedFromGroup(g.speakers)
+                  start(e, { kind: 'sideSpeaker', indices: g.indices })
+                }}
+                onkeydown={(e) => key(e, { kind: 'sideSpeaker', indices: g.indices })}
+                onfocus={() => selectFocusedFromGroup(g.speakers)}
+                onpointerenter={() => {
+                  selectFocusedFromGroup(g.speakers)
+                  tip = single
+                    ? `${single.id} 高さ ${single.z.toFixed(1)} m / 仰俯角 ${(single.aimTiltDeg ?? 0)}° / 仰角 ${elFromListener(single).toFixed(1)}°`
+                    : `${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`
+                }}
+                onpointerleave={() => (tip = '')}
+              >
+                <circle
+                  cx={g.y}
+                  cy={-g.z}
+                  r={sideUnit * 1.1}
+                  class="side-spk"
+                  class:detailed={paDetailed}
+                />
+                <text x={g.y} y={-g.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.4}>{g.label}</text>
+              </g>
+            {/each}
+
+            <!-- リスナー耳の高さ -->
             <g
-              class="speaker"
+              class="listener"
               role="slider"
               tabindex="0"
-              aria-label={`スピーカー ${g.names} の高さ`}
-              aria-valuenow={g.z}
-              aria-valuemin="0.5"
+              aria-label="リスナー耳の高さ"
+              aria-valuenow={app.proj.listener.z}
+              aria-valuemin="0.4"
               aria-valuemax={sideCeil}
-              aria-valuetext={`${g.z.toFixed(1)} m`}
-              onpointerdown={(e) => start(e, { kind: 'sideSpeaker', indices: g.indices })}
-              onkeydown={(e) => key(e, { kind: 'sideSpeaker', indices: g.indices })}
-              onpointerenter={() =>
-                (tip = single
-                  ? `${single.id} 高さ ${single.z.toFixed(1)} m / 仰俯角 ${(single.aimTiltDeg ?? 0)}° / 仰角 ${elFromListener(single).toFixed(1)}°`
-                  : `${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`)}
+              aria-valuetext={`y ${app.proj.listener.y.toFixed(1)} m, z ${app.proj.listener.z.toFixed(1)} m`}
+              onpointerdown={(e) => start(e, { kind: 'sideListener' })}
+              onkeydown={(e) => key(e, { kind: 'sideListener' })}
+              onpointerenter={() => (tip = `耳の高さ ${app.proj!.listener.z.toFixed(1)} m (y ${app.proj!.listener.y.toFixed(1)} m)`)}
               onpointerleave={() => (tip = '')}
             >
-              <circle cx={g.y} cy={-g.z} r={sideUnit * 1.1} class="side-spk" />
-              <text x={g.y} y={-g.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.4}>{g.label}</text>
+              <circle cx={app.proj.listener.y} cy={-app.proj.listener.z} r={sideUnit * 1.0} />
+              <line x1={app.proj.listener.y} y1={-app.proj.listener.z} x2={app.proj.listener.y} y2={0} stroke="var(--warn)" stroke-width={sideUnit * 0.25} />
+              <text x={app.proj.listener.y} y={-app.proj.listener.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.3}>耳 {app.proj.listener.z.toFixed(1)}m</text>
             </g>
-          {/each}
+          </svg>
+        </div>
 
-          <!-- リスナー耳の高さ -->
-          <g
-            class="listener"
-            role="slider"
-            tabindex="0"
-            aria-label="リスナー耳の高さ"
-            aria-valuenow={app.proj.listener.z}
-            aria-valuemin="0.4"
-            aria-valuemax={sideCeil}
-            aria-valuetext={`y ${app.proj.listener.y.toFixed(1)} m, z ${app.proj.listener.z.toFixed(1)} m`}
-            onpointerdown={(e) => start(e, { kind: 'sideListener' })}
-            onkeydown={(e) => key(e, { kind: 'sideListener' })}
-            onpointerenter={() => (tip = `耳の高さ ${app.proj!.listener.z.toFixed(1)} m (y ${app.proj!.listener.y.toFixed(1)} m)`)}
-            onpointerleave={() => (tip = '')}
-          >
-            <circle cx={app.proj.listener.y} cy={-app.proj.listener.z} r={sideUnit * 1.0} />
-            <line x1={app.proj.listener.y} y1={-app.proj.listener.z} x2={app.proj.listener.y} y2={0} stroke="var(--warn)" stroke-width={sideUnit * 0.25} />
-            <text x={app.proj.listener.y} y={-app.proj.listener.z - sideUnit * 1.8} class="side-label" font-size={sideUnit * 1.3}>耳 {app.proj.listener.z.toFixed(1)}m</text>
-          </g>
-        </svg>
+        {#if paDetailed && focusedDetail}
+          {@const d = focusedDetail}
+          {@const vb = d.layout.viewBox}
+          {@const u = d.layout.unit}
+          {@const yawDeg = d.speaker.aimYawDeg ?? 0}
+          {@const tiltDeg = d.speaker.aimTiltDeg ?? 0}
+          <div class="side-inset">
+            <div class="inset-head">
+              <span class="inset-title">素子拡大</span>
+              {#if detailedGeometries.length > 1}
+                <div class="inset-tabs" role="group" aria-label="拡大表示するスピーカー">
+                  {#each detailedGeometries as item (item.speaker.id)}
+                    <button
+                      type="button"
+                      class="inset-tab"
+                      class:active={item.speaker.id === d.speaker.id}
+                      aria-pressed={item.speaker.id === d.speaker.id}
+                      onclick={() => (focusedSideSpeakerId = item.speaker.id)}
+                    >
+                      {item.speaker.id}
+                    </button>
+                  {/each}
+                </div>
+              {:else}
+                <span class="inset-id">{d.speaker.id}</span>
+              {/if}
+            </div>
+            <div class="box inset-box">
+              <svg
+                viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+                preserveAspectRatio="xMidYMid meet"
+                role="img"
+                aria-label={`スピーカー ${d.speaker.id} のラインアレイ素子側面拡大図`}
+              >
+                <!-- 原点(弧中央)のクロスヘア -->
+                <line x1={vb.x} y1={-d.speaker.z} x2={vb.x + vb.w} y2={-d.speaker.z} class="inset-axis" stroke-width={u * 0.1} />
+                <line x1={d.speaker.y} y1={vb.y} x2={d.speaker.y} y2={vb.y + vb.h} class="inset-axis" stroke-width={u * 0.1} />
+
+                <!-- 基準円弧(または直線) -->
+                {#if d.geom.arcCurve.length > 1}
+                  <polyline
+                    points={polylinePointsAttr(d.geom.arcCurve)}
+                    class="inset-arc"
+                    stroke-width={u * 0.18}
+                    stroke-dasharray={d.geom.isStraight ? undefined : `${u * 0.55} ${u * 0.35}`}
+                  />
+                {/if}
+
+                <!-- 各素子の向き線・筐体・中心点 -->
+                {#each d.geom.elements as el (el.index)}
+                  {@const quad = elementSideQuad(el.world, el.fwd, el.tangent, d.layout.boxDepthM, d.layout.boxHeightM)}
+                  <line
+                    x1={el.world.y}
+                    y1={-el.world.z}
+                    x2={el.world.y + el.fwd.y * d.layout.rayLenM}
+                    y2={-(el.world.z + el.fwd.z * d.layout.rayLenM)}
+                    class="inset-ray"
+                    stroke-width={u * 0.16}
+                  />
+                  <polygon
+                    points={polygonPointsAttr(quad)}
+                    class="inset-el"
+                    stroke-width={u * 0.16}
+                  />
+                  <circle cx={el.world.y} cy={-el.world.z} r={u * 0.22} class="inset-dot" />
+                {/each}
+
+                <!-- 弧中央(基準点) -->
+                <circle cx={d.speaker.y} cy={-d.speaker.z} r={u * 0.34} class="inset-origin" stroke-width={u * 0.16} />
+              </svg>
+              <span class="axis-tag top" aria-hidden="true">↑ +z</span>
+              <span class="axis-tag right" aria-hidden="true">+y →</span>
+            </div>
+            <div
+              class="inset-meta"
+              title={`${d.speaker.id}: ${d.geom.isSingleHorn ? '1本（ホーン相当）' : `${d.geom.elementCount}本 / 全長 ${d.geom.lengthM.toFixed(1)}m / 開き角 ${d.geom.splayDeg.toFixed(0)}°`} / 水平 ${yawDeg}° / 傾き ${tiltDeg}°`}
+            >
+              <span>
+                {#if d.geom.isSingleHorn}
+                  1本（ホーン相当）
+                {:else}
+                  {d.geom.elementCount}本 / {d.geom.lengthM.toFixed(1)}m / {d.geom.splayDeg.toFixed(0)}°
+                {/if}
+              </span>
+              <span>水平 {yawDeg}° 傾き {tiltDeg}°</span>
+            </div>
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
@@ -862,9 +1043,25 @@
   .hm-err { color: var(--warn); white-space: nowrap; }
   .box { position: relative; min-height: 0; }
   .top { flex: 1; }
-  .side-wrap { display: flex; flex-direction: column; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; }
-  .side-title { font-size: 11px; color: var(--muted); }
-  .side { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
+  .side-wrap { display: flex; flex-direction: column; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
+  .side-wrap.detailed { height: 176px; }
+  .side-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 11px; color: var(--muted); }
+  .side-note { font-size: 10px; color: var(--muted); opacity: 0.9; white-space: nowrap; }
+  .side-row { display: flex; gap: 6px; flex: 1; min-height: 0; min-width: 0; }
+  .side { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
+  .side-inset { flex: 0 0 clamp(132px, 26%, 168px); min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .inset-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 10px; color: var(--muted); min-width: 0; }
+  .inset-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .inset-id { font-weight: 600; color: var(--text); }
+  .inset-tabs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; flex-shrink: 0; }
+  .inset-tab { padding: 0 5px; font-size: 10px; line-height: 1.4; border-radius: 3px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); cursor: pointer; }
+  .inset-tab.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
+  .inset-box { flex: 1; min-height: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .axis-tag { position: absolute; font-size: 9px; line-height: 1; color: var(--muted); opacity: 0.85; pointer-events: none; }
+  .axis-tag.top { top: 3px; left: 4px; }
+  .axis-tag.right { bottom: 3px; right: 4px; }
+  .inset-meta { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 10px; line-height: 1.25; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+  .inset-meta span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
   .floor { fill: var(--panel-2); stroke: var(--line); stroke-width: 0.3; }
   .heatmap { pointer-events: none; transition: opacity 120ms ease; }
@@ -873,10 +1070,22 @@
   .label { fill: var(--muted); text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
   .cone { fill: #6ea8fe18; stroke: #6ea8fe55; stroke-width: 0.15; pointer-events: none; }
   .side-cone { fill: #6ea8fe22; stroke: #6ea8fe55; stroke-width: 0.12; pointer-events: none; }
+  .side-cone.guide { fill: #6ea8fe12; stroke: #6ea8fe50; }
+  .la-world { pointer-events: none; }
+  .la-arc { fill: none; stroke: var(--accent); stroke-opacity: 0.85; }
+  .la-ray { stroke: var(--warn); stroke-opacity: 0.85; }
+  .la-dot { fill: var(--accent); stroke: var(--bg); }
+  .inset-axis { stroke: var(--line); stroke-opacity: 0.8; pointer-events: none; }
+  .inset-arc { fill: none; stroke: var(--muted); stroke-opacity: 0.7; pointer-events: none; }
+  .inset-ray { stroke: var(--warn); stroke-opacity: 0.85; pointer-events: none; }
+  .inset-el { fill: var(--accent-dim); stroke: var(--accent); pointer-events: none; }
+  .inset-dot { fill: var(--text); pointer-events: none; }
+  .inset-origin { fill: none; stroke: var(--warn); stroke-opacity: 0.9; pointer-events: none; }
   .sight { stroke: var(--warn); opacity: 0.45; pointer-events: none; }
   .side-floor { stroke: var(--line); }
   .side-ceiling { stroke: var(--muted); }
   .side-spk { fill: var(--accent-dim); stroke: var(--accent); stroke-width: 0.2; cursor: ns-resize; }
+  .side-spk.detailed { fill: transparent; pointer-events: all; stroke-opacity: 0.75; }
   .side-label { fill: var(--muted); text-anchor: middle; pointer-events: none; }
   .speaker { cursor: grab; }
   .speaker rect { fill: var(--accent-dim); stroke: var(--accent); stroke-width: 0.25; }

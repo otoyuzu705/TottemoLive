@@ -4,6 +4,7 @@
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
   import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath } from './subArray'
+  import { isLineArrayDetailed, isLineArraySingleHorn } from './lineArray'
   import SubArrayEditor from './SubArrayEditor.svelte'
 
   // 音作りパネル。ListParams() の定義から自動生成する。パラメーターを足してもここは変えない。
@@ -28,7 +29,8 @@
     kemar: '実測 (MIT KEMAR)',
     omni: '無指向',
     horn: 'ホーン',
-    'line-array': 'ラインアレイ',
+    'line-array': 'ラインアレイ（簡易）',
+    'line-array-detailed': 'ラインアレイ（詳細）',
     concrete: 'コンクリート',
     wood: '木材',
     curtain: '吸音幕',
@@ -215,6 +217,11 @@
                   <span class="unit">{spec.unit}</span>
                 {/if}
               </div>
+              {#if spec.path === 'spatial.paDirectivity' && isLineArrayDetailed(String(v))}
+                <div class="pa-note">
+                  各素子の距離・向き・位相差から直接音と初期反射の音色を計算します。到達時刻と方向はアレイ中央が基準です。{#if isLineArraySingleHorn(app.proj?.spatial)}1本のときはホーンと同じ音になります。{/if}
+                </div>
+              {/if}
             {/each}
             {#if g.id === 'sub'}
               {#if !subPhysical && (specPaths.has('sub.reflectionMix') || specPaths.has('sub.modeMix') || specPaths.has('sub.alignment'))}
@@ -248,12 +255,12 @@
   .fold { background: none; border: none; padding: 2px 0; font-weight: 600; }
   .reset { background: none; border-color: transparent; color: var(--muted); }
   .row { display: grid; grid-template-columns: 9.5em 1fr auto 3em; align-items: center; gap: 6px; padding: 2px 0; }
-  .row > select { grid-column: 2 / 5; }
+  .row > select { grid-column: 2 / 5; min-width: 0; width: 100%; }
   /* 長い名前は2行までに折り返す(はみ出す分は省略し、全文はツールチップで読める) */
   .label { color: var(--muted); position: relative; padding-left: 10px; cursor: default; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
   .changed .label { color: var(--text); }
   .inactive { opacity: 0.5; }
-  .sub-note { font-size: 11px; color: var(--muted); line-height: 1.4; margin: 4px 0 2px; padding-left: 10px; }
+  .pa-note, .sub-note { font-size: 11px; color: var(--muted); line-height: 1.4; margin: 4px 0 2px; padding-left: 10px; }
   .dot { position: absolute; left: 0; top: 50%; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: transparent; }
   .changed .dot { background: var(--warn); }
   .unit { color: var(--muted); font-size: 11px; }
