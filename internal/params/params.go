@@ -68,7 +68,7 @@ var specs = []ParamSpec{
 	logScale(f("sub.crossoverHz", "クロスオーバー周波数", "sub", "Hz", 50, 150, 1, 90)),
 
 	{Path: "spatial.hrirSet", Label: "HRIRの種類", Group: "spatial", Kind: KindEnum,
-		Options: []string{"synthetic", "brown-duda"}, Default: 1, Scale: "linear"},
+		Options: []string{"synthetic", "brown-duda", "kemar"}, Default: 1, Scale: "linear"},
 	f("spatial.headShadow", "頭の影の強さ", "spatial", "", 0, 1.5, 0.05, 1.0),
 	f("spatial.distanceRolloff", "距離減衰の強さ", "spatial", "", 0, 1.5, 0.05, 0.55),
 	f("spatial.airAbsorption", "空気吸収の強さ", "spatial", "", 0, 2, 0.05, 1.0),

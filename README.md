@@ -110,7 +110,7 @@ WindowsではWebView2 Runtimeも必要です（導入済みなら不要）。
 
 ## 現状の制限と注意
 
-- **頭部伝達関数（HRIR）と会場の響き（IR）は、現状は計算で作った合成のもの**です。実測データは再配布条件の確認が済むまで同梱していません。合成のHRIRは耳介の効果を持たないため、上下・前後の定位は弱めです。合成の会場IRは初期反射を持ちません。実測データへの差し替えを含め、音質は引き続き改善していきます
+- 音作りパネルの「HRIRの種類」で `kemar` を選ぶと、ダミーヘッドで測定した左右の耳の応答を使えます。耳の形によって定位の感じ方には個人差があります。「頭の影」の調整は合成モデルにのみ適用されます。会場の響きは引き続き計算で作ります
 - 次の機能は初版の対象外です：リアルタイム処理（再生しながらの変換）、ヘッドトラッキング、動画との合成
 - 体で感じる低音の圧力そのものは再現できません。耳に届く音で、近い印象を作ります
 - プレビューを速くするため、処理の途中結果をディスクに一時保存します。曲の長さ1分あたり約70MB、長い曲では数GBを使います。使う・使わないと置き場所は、ヘッダーの「設定…」から変えられます（[詳細](docs/INSTALL.md#ディスクキャッシュ一時ファイル)）
@@ -126,6 +126,8 @@ WindowsではWebView2 Runtimeも必要です（導入済みなら不要）。
 | [設計書](TottemoLive-design.md) | 信号処理・プレビュー・データモデルなどの詳細な設計 |
 
 ## 使用しているソフトウェア
+
+実測HRIRには Bill Gardner と Keith Martin による [HRTF Measurements of a KEMAR Dummy-Head Microphone](https://sound.media.mit.edu/resources/KEMAR.html)（© 1994 MIT Media Laboratory）の compact 版を使用しています。[データの利用条件](assets/hrir/NOTICE.md)
 
 - デスクトップアプリの枠組みに[Wails](https://wails.io/)、画面に[Svelte](https://svelte.dev/)、FFTに[gonum](https://www.gonum.org/)を使っています
 - 音源の読み込みと書き出しには、利用者が別途インストールした[FFmpeg](https://ffmpeg.org/)を子プロセスとして呼び出します。FFmpegはアプリに同梱していません
