@@ -113,7 +113,7 @@ func NewDirectStream(sr int, dist, azDeg, elDeg float64, set Set, p DirectParams
 	delay := DelaySamples(dist, sr)
 	lead := 0
 	if filt != nil {
-		lead = min(delay, AirGroupDelay)
+		lead = min(delay, (len(filt)-1)/2)
 	}
 	h := set.Lookup(azDeg, elDeg)
 	hl, hr := h.L, h.R
