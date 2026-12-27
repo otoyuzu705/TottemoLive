@@ -7,16 +7,20 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/cmplx"
 	"regexp"
 	"sort"
 	"strconv"
 	"sync"
+
+	"gonum.org/v1/gonum/dsp/fourier"
 
 	"tottemolive/assets"
 )
 
 // MIT KEMAR compact.zip の読み込み。
 // ZIP 内の elev-40/H-40e000a.wav 等(44.1 kHz, stereo, PCM16, 128 tap)を読み込み、
+// 拡散音場補正(最小位相)と低域(200〜400 Hz 以下)の直流ゲイン 1 への接続を行ってから、
 // ターゲットのサンプルレート(48 kHz)へ帯域制限リサンプリングする。
 // 右側面(az >= 0)はそのまま、左側面(az < 0)は |az| を引いて左右の耳を反転する。
 var kemarNameRe = regexp.MustCompile(`^elev(-?\d+)/H(-?\d+)e(\d+)a\.wav$`)
@@ -56,17 +60,36 @@ func loadKemar(sr int) (*kemarSet, error) {
 	return s, nil
 }
 
-// parseKemarZip は compact.zip のバイト列を解析して sr Hz の kemarSet を作る。
+// parseKemarZip は compact.zip のバイト列を解析し、補正のうえで sr Hz の kemarSet を作る。
 func parseKemarZip(data []byte, sr int) (*kemarSet, error) {
+	rings, baseSR, err := parseKemarZipRaw(data)
+	if err != nil {
+		return nil, err
+	}
+	equalizeKemarRings(rings, baseSR)
+	if baseSR != sr {
+		for i := range rings {
+			for j := range rings[i].hrirs {
+				rings[i].hrirs[j].L = resampleHRIR(rings[i].hrirs[j].L, baseSR, sr)
+				rings[i].hrirs[j].R = resampleHRIR(rings[i].hrirs[j].R, baseSR, sr)
+			}
+		}
+	}
+	return &kemarSet{sr: sr, rings: rings}, nil
+}
+
+// parseKemarZipRaw は compact.zip のバイト列を補正せずに読み込み、共通のサンプルレート baseSR にそろえたリング群を返す。
+func parseKemarZipRaw(data []byte) ([]kemarRing, int, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, fmt.Errorf("spatial: open KEMAR zip: %w", err)
+		return nil, 0, fmt.Errorf("spatial: open KEMAR zip: %w", err)
 	}
 	type entry struct {
 		az   int
 		hrir HRIR
 	}
 	byElev := map[int][]entry{}
+	baseSR := 0
 	count := 0
 	for _, f := range zr.File {
 		m := kemarNameRe.FindStringSubmatch(f.Name)
@@ -81,28 +104,31 @@ func parseKemarZip(data []byte, sr int) (*kemarSet, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, fmt.Errorf("spatial: read %s: %w", f.Name, err)
+			return nil, 0, fmt.Errorf("spatial: read %s: %w", f.Name, err)
 		}
 		raw, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
-			return nil, fmt.Errorf("spatial: read %s: %w", f.Name, err)
+			return nil, 0, fmt.Errorf("spatial: read %s: %w", f.Name, err)
 		}
 		l, r, srcSR, err := decodePCM16StereoWAV(raw)
 		if err != nil {
-			return nil, fmt.Errorf("spatial: decode %s: %w", f.Name, err)
+			return nil, 0, fmt.Errorf("spatial: decode %s: %w", f.Name, err)
+		}
+		if baseSR == 0 {
+			baseSR = srcSR
+		} else if srcSR != baseSR {
+			l = resampleHRIR(l, srcSR, baseSR)
+			r = resampleHRIR(r, srcSR, baseSR)
 		}
 		byElev[elDir] = append(byElev[elDir], entry{
-			az: az,
-			hrir: HRIR{
-				L: resampleHRIR(l, srcSR, sr),
-				R: resampleHRIR(r, srcSR, sr),
-			},
+			az:   az,
+			hrir: HRIR{L: l, R: r},
 		})
 		count++
 	}
 	if count == 0 {
-		return nil, fmt.Errorf("spatial: no KEMAR HRIR WAV files found in compact.zip")
+		return nil, 0, fmt.Errorf("spatial: no KEMAR HRIR WAV files found in compact.zip")
 	}
 	elevs := make([]int, 0, len(byElev))
 	for el := range byElev {
@@ -124,7 +150,215 @@ func parseKemarZip(data []byte, sr int) (*kemarSet, error) {
 		}
 		rings[i] = ring
 	}
-	return &kemarSet{sr: sr, rings: rings}, nil
+	return rings, baseSR, nil
+}
+
+const (
+	kemarFFTSize      = 2048
+	kemarRefLowHz     = 400.0
+	kemarRefHighHz    = 1000.0
+	kemarEQStartHz    = 300.0
+	kemarEQFullHz     = 400.0
+	kemarEQTaperLoHz  = 14000.0
+	kemarEQTaperHiHz  = 20000.0
+	kemarEQMaxGain    = 4.0  // +12 dB
+	kemarEQMinGain    = 0.25 // -12 dB
+	kemarLFLowHz      = 200.0
+	kemarLFHighHz     = 400.0
+	kemarMinMagFloor  = 1e-6
+)
+
+// equalizeKemarRings は KEMAR 実測 HRIR に以下の補正をその場で施す(タップ長と到達時間・ITD を保つ)。
+//  1. 全方向の立体角重み付き RMS(拡散音場平均)から最小位相の拡散音場補正フィルタを作り、
+//     1〜2.5 kHz 付近の共通の山(測定スピーカーと外耳道の共振)を抑えつつ、各方向の耳介ノッチや ILD を保つ。
+//  2. 200〜400 Hz 以下を到達時刻(ピーク)の位相にそろえた振幅 1(0 dB)へ極座標で滑らかに接続し、
+//     サブウーファー(HRIR を通らない低域経路)と LR4 クロスオーバーで平坦につながる低域にする。
+func equalizeKemarRings(rings []kemarRing, sr int) {
+	if len(rings) == 0 || sr <= 0 {
+		return
+	}
+	fft := fourier.NewFFT(kemarFFTSize)
+	half := kemarFFTSize / 2
+	timeBuf := make([]float64, kemarFFTSize)
+	var spec []complex128
+
+	// 1. 拡散音場平均(立体角重み付き RMS)を求める
+	diffPow := make([]float64, half+1)
+	var wSum float64
+	for _, ring := range rings {
+		n := len(ring.hrirs)
+		if n == 0 {
+			continue
+		}
+		elW := math.Cos(float64(ring.elDeg)*math.Pi/180) / float64(n)
+		for j, h := range ring.hrirs {
+			w := elW
+			if az := ring.azDeg[j]; az > 0 && az < 180 {
+				w *= 2 // 左側面は右側面の鏡像なので2倍の重み
+			}
+			for _, ear := range [][]float32{h.L, h.R} {
+				clear(timeBuf)
+				for i, v := range ear {
+					if i >= kemarFFTSize {
+						break
+					}
+					timeBuf[i] = float64(v)
+				}
+				spec = fft.Coefficients(spec, timeBuf)
+				for k := 0; k <= half; k++ {
+					diffPow[k] += w * 0.5 * (real(spec[k])*real(spec[k]) + imag(spec[k])*imag(spec[k]))
+				}
+			}
+			wSum += w
+		}
+	}
+	if wSum <= 0 {
+		return
+	}
+	diffMag := make([]float64, half+1)
+	for k := range diffMag {
+		diffMag[k] = math.Sqrt(diffPow[k] / wSum)
+	}
+
+	// 基準レベル(400〜1000 Hz の RMS)。ここを 0 dB にそろえる。
+	var refPow float64
+	var refN int
+	for k := 0; k <= half; k++ {
+		f := float64(k) * float64(sr) / kemarFFTSize
+		if f >= kemarRefLowHz && f <= kemarRefHighHz {
+			refPow += diffMag[k] * diffMag[k]
+			refN++
+		}
+	}
+	if refN == 0 {
+		return
+	}
+	ref := math.Sqrt(refPow / float64(refN))
+	if ref <= 0 {
+		return
+	}
+	midScale := 1.0 / ref
+	diffSmooth := smoothMagOctave(diffMag, sr, kemarFFTSize, 1.0/3.0)
+
+	// 2. 最小位相の拡散音場補正フィルタを作る(300 Hz 以下は 1.0、14 kHz 以上は 1.0 へ戻す)
+	eqMag := make([]float64, half+1)
+	for k := range eqMag {
+		f := float64(k) * float64(sr) / kemarFFTSize
+		if f <= kemarEQStartHz {
+			eqMag[k] = 1.0
+			continue
+		}
+		g := ref / math.Max(diffSmooth[k], ref/kemarEQMaxGain)
+		g = math.Min(math.Max(g, kemarEQMinGain), kemarEQMaxGain)
+		if f < kemarEQFullHz {
+			u := (f - kemarEQStartHz) / (kemarEQFullHz - kemarEQStartHz)
+			w := 0.5 - 0.5*math.Cos(math.Pi*u)
+			g = 1.0*(1-w) + g*w
+		} else if f > kemarEQTaperLoHz {
+			t := math.Min(1, (f-kemarEQTaperLoHz)/(kemarEQTaperHiHz-kemarEQTaperLoHz))
+			g = g*(1-t) + 1.0*t
+		}
+		eqMag[k] = g
+	}
+	eqSpec := minPhaseSpectrum(fft, eqMag)
+
+	// 3. 各 HRIR に拡散音場補正を掛け、200〜400 Hz 以下を到達時刻の位相を保ったまま振幅 1 へつなぐ
+	eqTime := make([]float64, kemarFFTSize)
+	for i := range rings {
+		for j := range rings[i].hrirs {
+			for _, ear := range [][]float32{rings[i].hrirs[j].L, rings[i].hrirs[j].R} {
+				origLen := len(ear)
+				if origLen == 0 {
+					continue
+				}
+				clear(timeBuf)
+				for n, v := range ear {
+					if n >= kemarFFTSize {
+						break
+					}
+					timeBuf[n] = float64(v) * midScale
+				}
+				spec = fft.Coefficients(spec, timeBuf)
+				for k := 0; k <= half; k++ {
+					spec[k] *= eqSpec[k]
+				}
+				eqTime = fft.Sequence(eqTime, spec)
+				peakI, peakV := 0, 0.0
+				limit := min(origLen, kemarFFTSize)
+				for n := 0; n < limit; n++ {
+					if a := math.Abs(eqTime[n]); a > peakV {
+						peakV, peakI = a, n
+					}
+				}
+				d := float64(peakI)
+				for k := 0; k <= half; k++ {
+					f := float64(k) * float64(sr) / kemarFFTSize
+					if f >= kemarLFHighHz {
+						break
+					}
+					w := 0.0
+					if f > kemarLFLowHz {
+						u := (f - kemarLFLowHz) / (kemarLFHighHz - kemarLFLowHz)
+						w = 0.5 - 0.5*math.Cos(math.Pi*u)
+					}
+					tPhase := -2 * math.Pi * f * d / float64(sr)
+					hMag := cmplx.Abs(spec[k])
+					hPhase := cmplx.Phase(spec[k])
+					dp := math.Remainder(hPhase-tPhase, 2*math.Pi)
+					mag := math.Exp(w * math.Log(math.Max(hMag, kemarMinMagFloor)))
+					spec[k] = cmplx.Rect(mag, tPhase+w*dp)
+				}
+				eqTime = fft.Sequence(eqTime, spec)
+				for n := 0; n < limit; n++ {
+					ear[n] = float32(eqTime[n] / kemarFFTSize)
+				}
+			}
+		}
+	}
+}
+
+// smoothMagOctave は振幅スペクトルを octFrac オクターブ幅の RMS で平滑化する。
+func smoothMagOctave(mag []float64, sr, fftN int, octFrac float64) []float64 {
+	out := make([]float64, len(mag))
+	for k := range mag {
+		if k == 0 {
+			out[k] = mag[k]
+			continue
+		}
+		f := float64(k) * float64(sr) / float64(fftN)
+		lo := max(1, int(math.Floor(f*math.Pow(2, -octFrac/2)*float64(fftN)/float64(sr))))
+		hi := min(len(mag)-1, int(math.Ceil(f*math.Pow(2, octFrac/2)*float64(fftN)/float64(sr))))
+		var sum float64
+		for j := lo; j <= hi; j++ {
+			sum += mag[j] * mag[j]
+		}
+		out[k] = math.Sqrt(sum / float64(hi-lo+1))
+	}
+	return out
+}
+
+// minPhaseSpectrum は所望の片側振幅スペクトル mag(0〜ナイキスト)から、
+// 実ケプストラム法で最小位相の複素周波数応答(0〜ナイキスト)を返す。
+func minPhaseSpectrum(fft *fourier.FFT, mag []float64) []complex128 {
+	n := (len(mag) - 1) * 2
+	logSpec := make([]complex128, len(mag))
+	for k, m := range mag {
+		logSpec[k] = complex(math.Log(math.Max(m, kemarMinMagFloor)), 0)
+	}
+	cep := fft.Sequence(nil, logSpec)
+	scale := 1.0 / float64(n)
+	cep[0] *= scale
+	for k := 1; k < n/2; k++ {
+		cep[k] *= 2 * scale
+	}
+	cep[n/2] *= scale
+	clear(cep[n/2+1:])
+	logH := fft.Coefficients(nil, cep)
+	spec := make([]complex128, len(logH))
+	for k, v := range logH {
+		spec[k] = cmplx.Exp(v)
+	}
+	return spec
 }
 
 func (k *kemarSet) Name() string { return KemarName }

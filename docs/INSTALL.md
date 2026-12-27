@@ -137,3 +137,7 @@ shasum -a 256 TottemoLive-macos-arm64.zip
 ```
 
 表示されたハッシュを、チェックサムファイルの該当するZIPの行と比較します。
+
+## 実測HRIRの出典
+
+TottemoLive は Bill Gardner と Keith Martin による [HRTF Measurements of a KEMAR Dummy-Head Microphone](https://sound.media.mit.edu/resources/KEMAR.html) の compact 版を使用しています。データの著作権は MIT Media Laboratory（1994年）に帰属します。研究・商用アプリケーションでデータを使用する際は両著者を引用してください。

@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 現状
 
-M1(エンジンとCLI)とM2(Wails骨格・音作りパネル・曲全体のプレビュー・A/B・書き出し)、M3(会場マップのドラッグ)、M5(ステム分離連携・プリセット追加)まで実装済み。初版のマイルストーンは一通り完了で、これからは音質の追い込み(合成IR・合成HRIRの実素材への差し替えを含む)。実装は設計書 `TottemoLive-design.md` に従う。設計と違う実装をする場合は、設計書も同じ変更で更新する。音質の測定結果と次に試すことは `docs/SOUND-NOTES.md` に記録する(帯域バランスの測定は `scripts/band_balance.py`)。
+M1(エンジンとCLI)とM2(Wails骨格・音作りパネル・曲全体のプレビュー・A/B・書き出し)、M3(会場マップのドラッグ)、M5(ステム分離連携・プリセット追加)まで実装済み。初版のマイルストーンは一通り完了で、これからは音質の追い込み(会場IRの改善を含む)。実装は設計書 `TottemoLive-design.md` に従う。設計と違う実装をする場合は、設計書も同じ変更で更新する。音質の測定結果と次に試すことは `docs/SOUND-NOTES.md` に記録する(帯域バランスの測定は `scripts/band_balance.py`)。
 
 作るもの: 楽曲音源を「指定した会場・座席で聴いているような」バイノーラル音源に変換して書き出すデスクトップアプリ(アプリ名は `TottemoLive`、Goモジュール名は `tottemolive`)。Go + Wails v2、フロントは Svelte + TypeScript。
 
 アプリの設定(ディスクキャッシュの使用・置き場所)は `os.UserConfigDir()/TottemoLive/settings.json`。設定ダイアログ(ヘッダーの「設定…」)と `App` の `GetSettings` / `SetSettings` / `GetCacheInfo` / `ClearCache` / `PickCacheDir`、CLIの環境変数 `TOTTEMOLIVE_CACHE_DIR` / `TOTTEMOLIVE_CACHE=off` から使う。
 
-M1時点の暫定: 実測のHRIR・会場IRは再配布条件が未確認で同梱していないため、いずれも合成で代用している(HRIRは球形頭部モデル(`spatial/synthetic.go` と、既定の Brown–Duda `spatial/brownduda.go`)、会場IRは残響時間からの合成 `venue.BuildIR`)。実素材を同梱するときは `assets/` に置き、`spatial.LoadSet` などを差し替える。
+HRIRは合成2種（既定は Brown–Duda）と MIT KEMAR の実測応答を `spatial.LoadSet` で選ぶ。会場の後期残響は `venue.BuildIR` で合成する。
 
 ## コマンド
 
@@ -99,7 +99,7 @@ M1 エンジンとCLI(済) → M2 Wails骨格と音作りパネル・プレビ�
 
 `assets/` に入れるIR・HRIRは素材ごとにライセンスが違う。同梱する前に個別に再配布条件を確認し、未確認の素材をコミットしない。
 
-- HRIRはSOFA(HDF5)をGoから直接読まず、事前にWAV + JSONへ変換したものを同梱する
+- MIT KEMAR は `assets/hrir/compact.zip` をそのまま埋め込む。出典と条件を `assets/hrir/NOTICE.md` に記録し、配布用 `docs/INSTALL.md` に著者名を明記する。
 - FFmpegを同梱する場合はLGPLビルドを使い、ライセンス表記を付ける
 
 ## git運用
