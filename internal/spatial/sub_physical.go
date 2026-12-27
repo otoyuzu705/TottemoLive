@@ -19,11 +19,13 @@ const (
 	// 低域軸モード(簡易定在波近似)の定数。
 	subModeMinHz       = 18.0
 	subModeMaxHz       = 180.0
-	subMaxModesPerAxis = 24
+	subMaxModesPerAxis = 256   // 全標準会場(最大軸120m=113個)は間引きなし、異常な巨大部屋のみ安全上限
+	subModeRefVolumeM3 = 350.0 // クラブ相当(8×12.5×3.5m³)。これ以下は維持し、大きい部屋は 1/V で減衰
 	subMaxModeRTSec    = 1.0
 	subMinModeRTSec    = 0.12
 	subModeRefRTSec    = 0.5
 	subModeTailMargin  = 1.2
+	subModeSyncBlock   = 2048 // 漸化式を厳密値へ再同期するブロック長(ドリフト防止)
 
 	subPhysBlock = 65536
 
@@ -262,21 +264,44 @@ func buildSubTapsInto(u SubUnit, mirrors []subMirror, lx, ly, lz, rolloff, reflM
 	return n
 }
 
+// subModeVolumeScale は容積に応じた軸モード振幅スケールを返す。
+// 基準容積(クラブ相当)以下は 1.0 を維持し、大きい部屋では物理的な 1/V で減衰させる。
+func subModeVolumeScale(room SubRoom) float64 {
+	if !isFinite(room.WidthM) || !isFinite(room.DepthM) || !isFinite(room.HeightM) {
+		return 0
+	}
+	if room.WidthM <= 0 || room.DepthM <= 0 || room.HeightM <= 0 {
+		return 0
+	}
+	vol := room.WidthM * room.DepthM * room.HeightM
+	if !isFinite(vol) || vol <= 0 {
+		return 0
+	}
+	if vol <= subModeRefVolumeM3 {
+		return 1.0
+	}
+	return subModeRefVolumeM3 / vol
+}
+
 // BuildSubRoomModes は室内寸法から軸モード一覧を生成する。野外または modeRT <= 0 では空を返す。
 func BuildSubRoomModes(room SubRoom, sr int) []RoomMode {
 	if room.Outdoor || room.ModeRTSec <= 0 || sr <= 0 {
 		return nil
 	}
+	volScale := subModeVolumeScale(room)
+	if volScale <= 0 {
+		return nil
+	}
 	modeRT := clampRange(room.ModeRTSec, subMinModeRTSec, subMaxModeRTSec)
 	var out []RoomMode
-	out = append(out, axisModes(0, room.WidthM, room.X0, modeRT, sr)...)
-	out = append(out, axisModes(1, room.DepthM, room.Y0, modeRT, sr)...)
-	out = append(out, axisModes(2, room.HeightM, 0, modeRT, sr)...)
+	out = append(out, axisModes(0, room.WidthM, room.X0, modeRT, volScale, sr)...)
+	out = append(out, axisModes(1, room.DepthM, room.Y0, modeRT, volScale, sr)...)
+	out = append(out, axisModes(2, room.HeightM, 0, modeRT, volScale, sr)...)
 	return out
 }
 
-func axisModes(axis int, lengthM, origin, modeRT float64, sr int) []RoomMode {
-	if !isFinite(lengthM) || !isFinite(origin) || lengthM <= 0.1 || modeRT <= 0 {
+func axisModes(axis int, lengthM, origin, modeRT, volScale float64, sr int) []RoomMode {
+	if !isFinite(lengthM) || !isFinite(origin) || lengthM <= 0.1 || modeRT <= 0 || !isFinite(volScale) || volScale <= 0 {
 		return nil
 	}
 	f1 := SpeedOfSound / (2 * lengthM)
@@ -305,8 +330,8 @@ func axisModes(axis int, lengthM, origin, modeRT float64, sr int) []RoomMode {
 	}
 	sigma := math.Log(1000) / modeRT
 	sigmaRef := math.Log(1000) / subModeRefRTSec
-	// 減衰時間に比例するピークを持ち、サンプルレートに依存しないスケール。
-	amp := 2.0 * sigmaRef / float64(sr)
+	// 減衰時間に比例するピークを持ち、サンプルレートに依存せず容積(1/V)で減衰するスケール。
+	amp := 2.0 * sigmaRef / float64(sr) * volScale
 	modes := make([]RoomMode, len(ns))
 	for i, n := range ns {
 		modes[i] = RoomMode{
@@ -336,12 +361,14 @@ func SubModeIRLength(room SubRoom, modeMix float64, sr int) int {
 }
 
 // buildSubModeIR はサブ u とリスナー (lx, ly, lz) の合成軸モードIR(減衰正弦波和)を生成する。
+// ブロック先頭で厳密値へ再同期する複素回転漸化式を使い、精度を保ちつつ計算時間を抑える。
 func buildSubModeIR(u SubUnit, lx, ly, lz float64, modes []RoomMode, modeMix float64, sr, irLen int) []float32 {
 	if irLen <= 0 || modeMix <= 0 || len(modes) == 0 {
 		return nil
 	}
 	type activeMode struct {
 		w, sigma, gain float64
+		ar, ai         float64
 	}
 	var active []activeMode
 	fs := float64(sr)
@@ -351,23 +378,43 @@ func buildSubModeIR(u SubUnit, lx, ly, lz float64, modes []RoomMode, modeMix flo
 		if !isFinite(g) || math.Abs(g) < 1e-12 {
 			continue
 		}
+		w := 2 * math.Pi * m.FreqHz / fs
+		sigma := m.Sigma / fs
+		r := math.Exp(-sigma)
+		sw, cw := math.Sincos(w)
 		active = append(active, activeMode{
-			w:     2 * math.Pi * m.FreqHz / fs,
-			sigma: m.Sigma / fs,
+			w:     w,
+			sigma: sigma,
 			gain:  g,
+			ar:    r * cw,
+			ai:    r * sw,
 		})
 	}
 	if len(active) == 0 {
 		return nil
 	}
 	ir := make([]float32, irLen)
-	for i := range ir {
-		fi := float64(i)
-		var sum float64
+	block := make([]float64, min(irLen, subModeSyncBlock))
+	for start := 0; start < irLen; start += subModeSyncBlock {
+		n := min(subModeSyncBlock, irLen-start)
+		clear(block[:n])
+		fi0 := float64(start)
 		for _, m := range active {
-			sum += m.gain * math.Exp(-m.sigma*fi) * math.Sin(m.w*fi)
+			env := m.gain * math.Exp(-m.sigma*fi0)
+			ss, cs := math.Sincos(m.w * fi0)
+			re := env * cs
+			im := env * ss
+			ar, ai := m.ar, m.ai
+			for j := 0; j < n; j++ {
+				block[j] += im
+				nre := re*ar - im*ai
+				im = re*ai + im*ar
+				re = nre
+			}
 		}
-		ir[i] = float32(sum)
+		for j := 0; j < n; j++ {
+			ir[start+j] = float32(block[j])
+		}
 	}
 	return ir
 }

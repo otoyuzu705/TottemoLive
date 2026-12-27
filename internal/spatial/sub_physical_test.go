@@ -651,3 +651,106 @@ func TestSubPhysicalExtremeCoordinateGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSubRoomModesNoDecimationAndCap(t *testing.T) {
+	const sr = 48000
+	expectedCount := func(lengthM float64) int {
+		f1 := SpeedOfSound / (2 * lengthM)
+		nMin := int(math.Max(math.Ceil(subModeMinHz/f1), 1))
+		nMax := int(math.Floor(subModeMaxHz / f1))
+		return nMax - nMin + 1
+	}
+	axisCounts := func(modes []RoomMode) [3]int {
+		var c [3]int
+		for _, m := range modes {
+			c[m.Axis]++
+		}
+		return c
+	}
+
+	// ドーム相当(120x106x50m): 18-180Hz の全軸モードが間引きなしで含まれること。
+	dome := SubRoom{WidthM: 120, DepthM: 106, HeightM: 50, X0: -60, Y0: -6, ModeRTSec: 1.0}
+	domeModes := BuildSubRoomModes(dome, sr)
+	dc := axisCounts(domeModes)
+	wantDome := [3]int{expectedCount(120), expectedCount(106), expectedCount(50)}
+	if dc != wantDome {
+		t.Errorf("dome mode counts = %v, want %v (no decimation)", dc, wantDome)
+	}
+
+	// 異常な巨大部屋(1000x1000x100m): 長軸のみ安全上限で抑えられること。
+	huge := SubRoom{WidthM: 1000, DepthM: 1000, HeightM: 100, X0: -500, Y0: -6, ModeRTSec: 1.0}
+	hugeModes := BuildSubRoomModes(huge, sr)
+	hc := axisCounts(hugeModes)
+	wantHuge := [3]int{subMaxModesPerAxis, subMaxModesPerAxis, expectedCount(100)}
+	if hc != wantHuge {
+		t.Errorf("huge mode counts = %v, want %v", hc, wantHuge)
+	}
+}
+
+func TestSubModeVolumeScale(t *testing.T) {
+	const sr = 48000
+	small := SubRoom{WidthM: 6, DepthM: 8, HeightM: 3, X0: -3, Y0: -1.5, ModeRTSec: 0.35}
+	club := SubRoom{WidthM: 8, DepthM: 12.5, HeightM: 3.5, X0: -4, Y0: -2.5, ModeRTSec: 0.35}
+	large := SubRoom{WidthM: 16, DepthM: 25, HeightM: 7, X0: -8, Y0: -5, ModeRTSec: 0.35} // 8 * club
+
+	if got := subModeVolumeScale(small); got != 1.0 {
+		t.Errorf("small volScale = %v, want 1.0", got)
+	}
+	if got := subModeVolumeScale(club); got != 1.0 {
+		t.Errorf("club volScale = %v, want 1.0", got)
+	}
+	if got := subModeVolumeScale(large); math.Abs(got-1.0/8.0) > 1e-12 {
+		t.Errorf("large volScale = %v, want %v", got, 1.0/8.0)
+	}
+	// 非有限・ゼロ高さは 0 で安全に無効化されること。
+	for _, r := range []SubRoom{
+		{WidthM: 10, DepthM: 10, HeightM: 0, ModeRTSec: 0.35},
+		{WidthM: 1e308, DepthM: 1e308, HeightM: 1e308, ModeRTSec: 0.35},
+		{WidthM: math.NaN(), DepthM: 10, HeightM: 4, ModeRTSec: 0.35},
+	} {
+		if got := BuildSubRoomModes(r, sr); len(got) != 0 {
+			t.Errorf("expected 0 modes for invalid room %+v, got %d", r, len(got))
+		}
+	}
+
+	mSmall := BuildSubRoomModes(club, sr)
+	mLarge := BuildSubRoomModes(large, sr)
+	if len(mSmall) == 0 || len(mLarge) == 0 {
+		t.Fatal("expected modes for club and large")
+	}
+	if got, want := mLarge[0].Amp/mSmall[0].Amp, 1.0/8.0; math.Abs(got-want) > 1e-12 {
+		t.Errorf("amp ratio large/club = %v, want %v", got, want)
+	}
+}
+
+func TestBuildSubModeIRRecurrenceMatchesDirect(t *testing.T) {
+	const sr = 48000
+	room := SubRoom{WidthM: 120, DepthM: 106, HeightM: 50, X0: -60, Y0: -6, ModeRTSec: 1.0}
+	modes := BuildSubRoomModes(room, sr)
+	u := SubUnit{X: -10, Y: 1, Z: 0.3, Polarity: 1, GainLin: 1}
+	irLen := subModeSyncBlock*3 + 123 // 複数ブロック境界をまたぐ長さ
+	got := buildSubModeIR(u, 5.0, 42.0, 1.2, modes, 0.5, sr, irLen)
+	if len(got) != irLen {
+		t.Fatalf("got len %d, want %d", len(got), irLen)
+	}
+	fs := float64(sr)
+	var maxDiff float64
+	for _, i := range []int{0, 1, 2047, 2048, 2049, 4095, 4096, irLen - 1} {
+		fi := float64(i)
+		var sum float64
+		for _, m := range modes {
+			phi := m.Phi(u.X, u.Y, u.Z) * m.Phi(5.0, 42.0, 1.2)
+			g := 0.5 * u.Polarity * u.GainLin * m.Amp * phi
+			if !isFinite(g) || math.Abs(g) < 1e-12 {
+				continue
+			}
+			sum += g * math.Exp(-m.Sigma/fs*fi) * math.Sin(2*math.Pi*m.FreqHz/fs*fi)
+		}
+		if d := math.Abs(float64(got[i] - float32(sum))); d > maxDiff {
+			maxDiff = d
+		}
+	}
+	if maxDiff > 1e-9 {
+		t.Errorf("recurrence max diff = %g > 1e-9", maxDiff)
+	}
+}
