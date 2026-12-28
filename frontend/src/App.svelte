@@ -10,9 +10,11 @@
   import Transport from './lib/Transport.svelte'
   import ExportDialog from './lib/ExportDialog.svelte'
   import SettingsDialog from './lib/SettingsDialog.svelte'
+  import { MUTE_SOLO_BANNER_TEXT, isSystemMuteOrSoloActive } from './lib/fills'
 
   let showExport = $state(false)
   let showSettings = $state(false)
+  const muteSoloActive = $derived(isSystemMuteOrSoloActive(app.proj?.venue))
 
   // 中央に表示するもの: 会場マップ / スペクトラム。選んだ表示は次回の起動でも使う
   type CenterView = 'map' | 'spectrum'
@@ -65,6 +67,12 @@
     <button onclick={() => app.saveProject()}>保存</button>
     <button onclick={() => app.saveProject(true)}>名前を付けて保存…</button>
     <span class="path" title={app.projectPath}>{app.projectPath || '(未保存)'}</span>
+    {#if muteSoloActive}
+      <div class="mute-alert" role="status">
+        <span>{MUTE_SOLO_BANNER_TEXT}</span>
+        <button type="button" class="mute-clear" onclick={() => app.clearMuteAndSolo()}>解除</button>
+      </div>
+    {/if}
     <button onclick={() => (showSettings = true)}>設定…</button>
     <button class="primary" onclick={() => (showExport = true)}>書き出し…</button>
   </header>
@@ -104,9 +112,12 @@
 
 <style>
   .app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
-  header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  .brand { margin-right: 10px; letter-spacing: 0.05em; }
-  .path { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; padding: 0 8px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0; }
+  .brand { margin-right: 10px; letter-spacing: 0.05em; flex-shrink: 0; }
+  .path { flex: 1 1 80px; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; padding: 0 8px; }
+  .mute-alert { display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 8px; border: 1px solid var(--warn); border-radius: 5px; background: color-mix(in srgb, var(--warn) 14%, var(--bg)); color: var(--warn); font-size: 11px; max-width: 100%; min-width: 0; }
+  .mute-alert span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mute-clear { padding: 1px 6px; font-size: 11px; border-color: var(--warn); color: var(--text); flex-shrink: 0; }
   main { display: grid; grid-template-columns: 300px minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
   aside, .center { padding: 12px; min-height: 0; overflow-y: auto; }
   .left { border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 18px; }

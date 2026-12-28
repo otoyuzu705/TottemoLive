@@ -13,49 +13,68 @@ import (
 // streamBlock は、曲全体を処理器に流すときの1回のフレーム数(包みの関数・窓が使う)。
 const streamBlock = 65536
 
-// directProc は左右のPAスピーカーを仮想スピーカーとして置き、リスナーの耳に届く直接音を作る処理器。
+// directProc は左右のPAスピーカー・サブウーファー・補助スピーカー(フィル)を仮想スピーカーとして置き、
+// リスナーの耳に届く直接音を作る処理器。
 // スピーカーが1本ならモノラル和を、2本以上ならチャンネルを順に割り当てる(L,R,L,R...)。
 // サブウーファーが有効なときは、PA出力をクロスオーバーで分け、メインには中高域だけを送り、
 // 低域はサブ経路(左右のモノ和 → 距離減衰・遅延 → 両耳に同じ信号)で足す。
+// サブがミュートされても有効ならメインのクロスオーバーは外さない(ミュートで音色が変わらないように)。
 // バスを区切って順に Push してよい(結果は区切り方に依らない)。
 //
-// 足し算の順序は、スピーカーの順、続いてサブの順で固定(全体を一度に処理した場合とビット単位で一致する)。
+// 足し算の順序は、スピーカー → サブ → フィルの順で固定(全体を一度に処理した場合とビット単位で一致する)。
 type directProc struct {
-	pp      *prepared
-	subOn   bool
-	spk     []*spatial.DirectStream
-	hp      []*dsp.LR4 // スピーカーごとの高域通過(サブ有効時)
-	subLP   *dsp.LR4
-	subG    float32
-	subs    []*spatial.SubStream
-	subPhys []*spatial.SubPhysicalStream
-	q       []*frameQueue // スピーカー(先頭)、サブ(続き)ごとの出力
-	out     *frameQueue   // 合算した直接音
-	feeds   [][]float32
-	mono    []float32
-	flushd  bool
+	pp         *prepared
+	mainOn     bool
+	subOn      bool // メイン側のクロスオーバーを有効にするか(subsActive)
+	subSoundOn bool // サブ自体を鳴らすか(subAudible)
+	spk        []*spatial.DirectStream
+	hp         []*dsp.LR4 // スピーカーごとの高域通過(サブ有効時)
+	subLP      *dsp.LR4
+	subG       float32
+	subs       []*spatial.SubStream
+	subPhys    []*spatial.SubPhysicalStream
+	fills      []*fillDirectStream
+	subCount   int
+	q          []*frameQueue // スピーカー(先頭)、サブ(続き)、フィル(最後)ごとの出力
+	out        *frameQueue   // 合算した直接音
+	feeds      [][]float32
+	mono       []float32
+	flushd     bool
+}
+
+type fillDirectStream struct {
+	prep *fillPrep
+	spk  *spatial.DirectStream
 }
 
 func newDirectProc(pp *prepared) *directProc {
 	p := pp.p
-	d := &directProc{pp: pp, subOn: subsActive(p), out: newFrameQueue(2)}
-	for _, s := range p.Venue.Speakers {
-		az, el, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
-		aim := spatial.SpeakerAim{YawDeg: s.AimYawDeg, TiltDeg: s.AimTiltDeg}
-		hDeg, vDeg := spatial.SpeakerLocalAngles(s.X, s.Y, s.Z, aim, p.Listener.X, p.Listener.Y, p.Listener.Z)
-		d.spk = append(d.spk, spatial.NewDirectStream(sampleRate, dist, az, el, pp.set, spatial.DirectParams{
-			Rolloff: p.Spatial.DistanceRolloff, AirAbsorption: p.Spatial.AirAbsorption,
-			AirComp:       airCompFor(p, pp.pr, s),
-			Directivity:   paDirectivityFor(p.Spatial),
-			HorizAngleDeg: hDeg, VertAngleDeg: vDeg,
-		}))
-		d.q = append(d.q, newFrameQueue(2))
-		if d.subOn {
-			d.hp = append(d.hp, dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz))
-		}
+	d := &directProc{
+		pp:         pp,
+		mainOn:     mainAudible(p),
+		subOn:      subsActive(p),
+		subSoundOn: subAudible(p),
+		out:        newFrameQueue(2),
 	}
-	d.feeds = make([][]float32, len(d.spk))
-	if d.subOn {
+	if d.mainOn {
+		for _, s := range p.Venue.Speakers {
+			az, el, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
+			aim := spatial.SpeakerAim{YawDeg: s.AimYawDeg, TiltDeg: s.AimTiltDeg}
+			hDeg, vDeg := spatial.SpeakerLocalAngles(s.X, s.Y, s.Z, aim, p.Listener.X, p.Listener.Y, p.Listener.Z)
+			d.spk = append(d.spk, spatial.NewDirectStream(sampleRate, dist, az, el, pp.set, spatial.DirectParams{
+				Rolloff: p.Spatial.DistanceRolloff, AirAbsorption: p.Spatial.AirAbsorption,
+				AirComp:       airCompFor(p, pp.pr, s),
+				Directivity:   paDirectivityFor(p.Spatial),
+				HorizAngleDeg: hDeg, VertAngleDeg: vDeg,
+			}))
+			d.q = append(d.q, newFrameQueue(2))
+			if d.subOn {
+				d.hp = append(d.hp, dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz))
+			}
+		}
+		d.feeds = make([][]float32, len(d.spk))
+	}
+	if d.subSoundOn {
 		d.subLP = dsp.NewLR4LowPass(sampleRate, p.Sub.CrossoverHz)
 		d.subG = float32(dsp.DbToLin(p.Sub.LevelDb) / float64(len(p.Venue.Subs)))
 		if subPhysicalActive(p) {
@@ -64,6 +83,7 @@ func newDirectProc(pp *prepared) *directProc {
 				d.subPhys = append(d.subPhys, spatial.NewSubPhysicalStream(u, p.Listener.X, p.Listener.Y, p.Listener.Z, params))
 				d.q = append(d.q, newFrameQueue(1))
 			}
+			d.subCount = len(d.subPhys)
 		} else {
 			extra := subAlignDelays(p, pp.pr)
 			for i, s := range p.Venue.Subs {
@@ -71,7 +91,19 @@ func newDirectProc(pp *prepared) *directProc {
 				d.subs = append(d.subs, spatial.NewSubStream(sampleRate, dist, extra[i], p.Spatial.DistanceRolloff))
 				d.q = append(d.q, newFrameQueue(1))
 			}
+			d.subCount = len(d.subs)
 		}
+	}
+	for _, f := range p.Venue.Fills {
+		if !fillAudible(p.Venue, f) {
+			continue
+		}
+		az, el, dist := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, f.X, f.Y, f.Z)
+		d.fills = append(d.fills, &fillDirectStream{
+			prep: newFillPrep(f),
+			spk:  spatial.NewDirectStream(sampleRate, dist, az, el, pp.set, fillDirectParams(p, f)),
+		})
+		d.q = append(d.q, newFrameQueue(2))
 	}
 	return d
 }
@@ -79,7 +111,13 @@ func newDirectProc(pp *prepared) *directProc {
 // Push はバスの続き(ステレオ)を与える。バスは Push の間だけ読む(呼び出し側が書き換えてはいけない)。
 func (d *directProc) Push(bus [][]float32) {
 	n := len(bus[0])
-	// スピーカーごとに並列に処理する(各スピーカーは自分の状態と待ち行列だけを触る)
+	if len(d.q) == 0 {
+		if n > 0 {
+			d.out.push([][]float32{make([]float32, n), make([]float32, n)})
+		}
+		return
+	}
+	// スピーカー・サブ・フィルごとに並列に処理する(各ストリームは自分の状態と待ち行列だけを触る)
 	var wg sync.WaitGroup
 	for i := range d.spk {
 		wg.Add(1)
@@ -96,7 +134,7 @@ func (d *directProc) Push(bus [][]float32) {
 			d.q[i].push([][]float32{l, r})
 		}()
 	}
-	if d.subOn {
+	if d.subSoundOn {
 		// バスの左右の合計(モノ)の低域を、サブの台数で割って(合計が levelDb になるように)サブごとに処理する
 		if cap(d.mono) < n {
 			d.mono = make([]float32, n)
@@ -123,6 +161,16 @@ func (d *directProc) Push(bus [][]float32) {
 			}
 		}
 	}
+	fillBase := len(d.spk) + d.subCount
+	for k, f := range d.fills {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in := f.prep.process(bus)
+			l, r := f.spk.Process(in)
+			d.q[fillBase+k].push([][]float32{l, r})
+		}()
+	}
 	wg.Wait()
 	d.drain()
 }
@@ -147,11 +195,17 @@ func (d *directProc) Flush() {
 	for j := range d.subs {
 		d.q[len(d.spk)+j].end() // classic サブは尾がない
 	}
+	fillBase := len(d.spk) + d.subCount
+	for k, f := range d.fills {
+		l, r := f.spk.Flush()
+		d.q[fillBase+k].push([][]float32{l, r})
+		d.q[fillBase+k].end()
+	}
 	d.drain()
 }
 
 // drain は、全ストリームの出力がそろった所まで合算して out に出す。
-// 合算は 0 + スピーカー0 + スピーカー1 + ... + サブ0 + サブ1 の順(終わった(ended)ストリームの先は無音なので足さない)。
+// 合算は 0 + スピーカー... + サブ... + フィル... の順(終わった(ended)ストリームの先は無音なので足さない)。
 func (d *directProc) drain() {
 	limit, anyOpen, maxEnd := math.MaxInt, false, 0
 	for _, q := range d.q {
@@ -167,10 +221,11 @@ func (d *directProc) drain() {
 	from := d.out.produced
 	if n := limit - from; n > 0 {
 		sum := [][]float32{make([]float32, n), make([]float32, n)}
+		subEnd := len(d.spk) + d.subCount
 		for k, q := range d.q {
 			for c := range sum {
 				ch := c
-				if k >= len(d.spk) {
+				if k >= len(d.spk) && k < subEnd {
 					ch = 0 // サブはモノ(両耳に同じ信号)
 				}
 				for i := 0; i < n; i++ {

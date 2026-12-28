@@ -205,17 +205,70 @@ func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
 	return d
 }
 
+type directFillKey struct {
+	X, Y, Z    float64
+	AimYawDeg  float64
+	AimTiltDeg float64
+	Input      string
+	GainDb     float64
+	DelayMs    float64
+	LowCutHz   float64
+	HorizDeg   float64
+	VertDeg    float64
+}
+
+type earlyFillKey struct {
+	ID         string
+	X, Y, Z    float64
+	AimYawDeg  float64
+	AimTiltDeg float64
+	Input      string
+	GainDb     float64
+	DelayMs    float64
+	LowCutHz   float64
+	HorizDeg   float64
+	VertDeg    float64
+}
+
 // directKeyFor は直接音のキー。
-// 読むもの: リスナー、メイン・サブの位置(向き含む)、sub.*、spatial.hrirSet / headShadow(kemar では使わないので固定) / distanceRolloff / airAbsorption /
-// airCompensation(有効なときだけ airCompensationMaxDb も) / paDirectivity(有効なときだけ角度・アレイ設定)、PAの出力。
+// 読むもの: リスナー、鳴っている系統(メイン・サブ・フィル)の設定と位置(向き含む)、sub.*(メインが鳴るときは
+// サブがミュートでもクロスオーバーを含む)、spatial.hrirSet / headShadow(kemar では使わないので固定) /
+// distanceRolloff / airAbsorption / airCompensation(メインのみ) / paDirectivity(メインのみ)、PAの出力。
+// 鳴らないフィルの変更はキーに含めない。
 // physical サブ有効時は各台 sub 設定と室寸法・材質・観客密度・(モード有効時)decayScale も含む。
 // (spatial.directLevelDb はミックス段が読む)
 func directKeyFor(pp *prepared, paKey string) string {
 	p := pp.p
+	mainOn := mainAudible(p)
+	subOn := subsActive(p)
+	subSoundOn := subAudible(p)
+	fills := audibleFills(p.Venue)
+	if !mainOn && !subSoundOn && len(fills) == 0 {
+		return hashKey(paKey, "direct-silent")
+	}
+	var mains []project.Speaker
+	mainXover := 0.0
+	var mainAirComp [2]float64
+	var mainDir spatial.DirectivityParams
+	if mainOn {
+		mains = p.Venue.Speakers
+		if subOn {
+			mainXover = p.Sub.CrossoverHz
+		}
+		mainAirComp = airCompKey(p)
+		mainDir = paDirectivityKey(p.Spatial)
+	}
 	var sub project.Sub
 	var subs []project.Speaker
 	var subRoom any
-	if subsActive(p) {
+	var subAlignMains [][3]float64
+	if subSoundOn {
+		if !mainOn && (!subPhysicalActive(p) || p.Sub.Alignment != project.SubAlignManual) {
+			subAlignMains = make([][3]float64, len(p.Venue.Speakers))
+			for i, s := range p.Venue.Speakers {
+				subAlignMains[i] = [3]float64{s.X, s.Y, s.Z}
+			}
+		}
 		if subPhysicalActive(p) {
 			sub = p.Sub
 			subs = make([]project.Speaker, len(p.Venue.Subs))
@@ -251,24 +304,72 @@ func directKeyFor(pp *prepared, paKey string) string {
 			}
 		}
 	}
-	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subs, sub, subRoom,
-		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
-		paDirectivityKey(p.Spatial))
+	var fillKeys []directFillKey
+	if len(fills) > 0 {
+		fillKeys = make([]directFillKey, len(fills))
+		for i, f := range fills {
+			fillKeys[i] = directFillKey{
+				X: f.X, Y: f.Y, Z: f.Z,
+				AimYawDeg: f.AimYawDeg, AimTiltDeg: f.AimTiltDeg,
+				Input: f.Input, GainDb: f.GainDb, DelayMs: f.DelayMs,
+				LowCutHz: f.LowCutHz, HorizDeg: f.HorizDeg, VertDeg: f.VertDeg,
+			}
+		}
+	}
+	hrirSet, headShadow, airAbs := "", 0.0, 0.0
+	if mainOn || len(fills) > 0 {
+		hrirSet = p.Spatial.HrirSet
+		headShadow = headShadowKey(p)
+		airAbs = p.Spatial.AirAbsorption
+	}
+	return hashKey(paKey, p.Venue.Preset, p.Listener,
+		mainOn, mains, mainXover, mainAirComp, mainDir,
+		subSoundOn, subs, sub, subRoom, subAlignMains,
+		fillKeys,
+		hrirSet, headShadow, p.Spatial.DistanceRolloff, airAbs)
 }
 
 // earlyKeyFor は初期反射段のキー。
-// 読むもの: PAの出力、会場、リスナー、メイン位置・向き、サブの有無とクロスオーバー、HRIR、headShadow(kemar では使わないので固定)、距離減衰、空気吸収・補正、
-// PA指向性、初期反射の次数・天井高・材質・観客密度。
+// 読むもの: PAの出力、会場、リスナー、鳴っているメイン(位置・向き・サブクロスオーバー・空気吸収補正・PA指向性)、
+// 鳴っているフィル(IDは散乱シードに使用するため含む)、HRIR、headShadow(kemar では使わないので固定)、
+// 距離減衰、空気吸収、初期反射の次数・天井高・材質・観客密度。
 // (reverb.earlyMix / reverb.mix / spatial.directLevelDb / 後期残響の設定はここに入らない)
 func earlyKeyFor(pp *prepared, paKey string) string {
 	p := pp.p
-	subXover := 0.0
-	if subsActive(p) {
-		subXover = p.Sub.CrossoverHz
+	mainOn := mainAudible(p)
+	fills := audibleFills(p.Venue)
+	if !mainOn && len(fills) == 0 {
+		return hashKey(paKey, "early-silent")
 	}
-	return hashKey(paKey, p.Venue.Preset, p.Listener, p.Venue.Speakers, subXover,
-		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption, airCompKey(p),
-		paDirectivityKey(p.Spatial),
+	var mains []project.Speaker
+	subXover := 0.0
+	var mainAirComp [2]float64
+	var mainDir spatial.DirectivityParams
+	if mainOn {
+		mains = p.Venue.Speakers
+		if subsActive(p) {
+			subXover = p.Sub.CrossoverHz
+		}
+		mainAirComp = airCompKey(p)
+		mainDir = paDirectivityKey(p.Spatial)
+	}
+	var fillKeys []earlyFillKey
+	if len(fills) > 0 {
+		fillKeys = make([]earlyFillKey, len(fills))
+		for i, f := range fills {
+			fillKeys[i] = earlyFillKey{
+				ID: f.ID,
+				X:  f.X, Y: f.Y, Z: f.Z,
+				AimYawDeg: f.AimYawDeg, AimTiltDeg: f.AimTiltDeg,
+				Input: f.Input, GainDb: f.GainDb, DelayMs: f.DelayMs,
+				LowCutHz: f.LowCutHz, HorizDeg: f.HorizDeg, VertDeg: f.VertDeg,
+			}
+		}
+	}
+	return hashKey(paKey, p.Venue.Preset, p.Listener,
+		mainOn, mains, subXover, mainAirComp, mainDir,
+		fillKeys,
+		p.Spatial.HrirSet, headShadowKey(p), p.Spatial.DistanceRolloff, p.Spatial.AirAbsorption,
 		p.Reverb.EarlyOrder, p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity)
 }
 
@@ -340,29 +441,45 @@ func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 }
 
 // reverbKeyFor は残響のキー。スピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む。
+// フィルは後期残響の励起に加えない(段階5で扱う)ためキーに含めない。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
 // 読むもの: 会場、reverb.preDelayMs / decayScale / highDampHz / low*(低域の残響) / high*(高域の残響) / buildUpMs・lowBuildUpMs(立ち上がり) /
-// audienceDensity(観客吸音)、sub.*(サブが有効か・レベル・クロスオーバー)、
+// audienceDensity(観客吸音)、メイン・サブの鳴動有無、sub.*(有効有無・クロスオーバーはメインが鳴るならミュート時も保持、レベルはサブが鳴るときだけ)、
 // 空気吸収の補正が有効なときだけ、補正EQ(メインの位置・会場で決まる)と spatial.airAbsorption、PAの出力。
 // (reverb.mix / reverb.earlyMix はミックス段。reverb.ceilingHeightM / wallMaterial は初期反射と臨界距離)
 func reverbKeyFor(pp *prepared, paKey string) string {
-	r := pp.p.Reverb
-	sub := pp.p.Sub
-	active := subsActive(pp.p)
-	if !active {
-		sub = project.Sub{} // サブが無効なら、サブの設定は残響に影響しない(キーにも入れない)
-	} else {
-		// 後期残響の励起(radiatedProc)が読むのは有効有無・レベル・クロスオーバーのみ。
-		sub = project.Sub{Enabled: sub.Enabled, LevelDb: sub.LevelDb, CrossoverHz: sub.CrossoverHz}
+	p := pp.p
+	mainOn := mainAudible(p)
+	subOn := subsActive(p)
+	subSoundOn := subAudible(p)
+	if !mainOn && !subSoundOn {
+		return hashKey(paKey, "reverb-silent")
+	}
+	r := p.Reverb
+	var sub struct {
+		Active      bool
+		MainOn      bool
+		SubSoundOn  bool
+		CrossoverHz float64
+		LevelDb     float64
+	}
+	sub.Active = subOn
+	sub.MainOn = mainOn
+	sub.SubSoundOn = subSoundOn
+	if subOn {
+		sub.CrossoverHz = p.Sub.CrossoverHz
+	}
+	if subSoundOn {
+		sub.LevelDb = p.Sub.LevelDb
 	}
 	// 空気吸収の補正(残響の励起に掛かる)は、有効なときだけキーに入れる(無効なら、スピーカー位置と吸収の倍率で再計算しない)
-	comp, air := radiatedAirComp(pp.p, pp.pr), 0.0
+	comp, air := radiatedAirComp(p, pp.pr), 0.0
 	if comp != (spatial.AirComp{}) {
-		air = pp.p.Spatial.AirAbsorption
+		air = p.Spatial.AirAbsorption
 	}
-	return hashKey(paKey, pp.p.Venue.Preset, r.PreDelayMs, r.DecayScale, r.HighDampHz,
+	return hashKey(paKey, p.Venue.Preset, r.PreDelayMs, r.DecayScale, r.HighDampHz,
 		r.LowCoherence, r.LowDecayScale, r.LowLevelDb, r.LowCrossoverHz, r.HighDecayScale, r.HighDecayHz,
-		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, active, sub, comp, air)
+		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, sub, comp, air)
 }
 
 // fohReference は、サブの時間合わせと空気吸収の補正の基準点(現場のFOH: 客席の中央、奥行きの半分、耳の高さ)。
@@ -409,14 +526,51 @@ func mixGainsFor(p project.Project, pr venue.Preset) mixGains {
 	}
 }
 
-// firstArrivalSamples は、リスナーに最初に届く音(いちばん近いメインスピーカーからの直接音)の伝搬遅延(サンプル)。
+// firstArrivalSamples は、リスナーに最初に届く直接音の伝搬遅延(サンプル)。
+// 鳴っている系統のうち最も早いもの(フィルは delayMs 込み)を返す。
+// 既存の標準動作(メインが鳴る場合はメイン・フィルだけ、サブのみの場合はサブも含める)を保ち、
+// どれも鳴らないときは 0 を返す。
 func firstArrivalSamples(p project.Project) int {
+	pr, _ := venue.Get(p.Venue.Preset)
+	return firstArrivalSamplesWithPreset(p, pr)
+}
+
+func firstArrivalSamplesWithPreset(p project.Project, pr venue.Preset) int {
 	first := -1
-	for _, s := range p.Venue.Speakers {
-		_, _, d := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
-		if n := spatial.DelaySamples(d, sampleRate); first < 0 || n < first {
+	consider := func(n int) {
+		if first < 0 || n < first {
 			first = n
 		}
+	}
+	mainOn := mainAudible(p)
+	if mainOn {
+		for _, s := range p.Venue.Speakers {
+			_, _, d := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
+			consider(spatial.DelaySamples(d, sampleRate))
+		}
+	}
+	// メインが鳴っていないときだけサブを到着時刻の候補に含める(フィル追加や既定状態でサブとの前後が入れ替わり残響がずれるのを防ぐ)
+	if !mainOn && subAudible(p) {
+		if subPhysicalActive(p) {
+			params := venue.SubModelParamsFor(pr, p, sampleRate)
+			for _, u := range params.Subs {
+				_, _, d := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, u.X, u.Y, u.Z)
+				consider(spatial.DelaySamples(d, sampleRate) + max(u.ExtraDelaySamp, 0))
+			}
+		} else {
+			extra := subAlignDelays(p, pr)
+			for i, s := range p.Venue.Subs {
+				_, _, d := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, s.X, s.Y, s.Z)
+				consider(spatial.DelaySamples(d, sampleRate) + max(extra[i], 0))
+			}
+		}
+	}
+	for _, f := range p.Venue.Fills {
+		if !fillAudible(p.Venue, f) {
+			continue
+		}
+		_, _, d := spatial.Direction(p.Listener.X, p.Listener.Y, p.Listener.Z, p.Listener.YawDeg, f.X, f.Y, f.Z)
+		consider(spatial.DelaySamples(d, sampleRate) + fillDelaySamples(f.DelayMs, sampleRate))
 	}
 	return max(first, 0)
 }

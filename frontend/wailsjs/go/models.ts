@@ -156,6 +156,44 @@ export namespace params {
 
 export namespace project {
 	
+	export class Fill {
+	    id: string;
+	    kind: string;
+	    x: number;
+	    y: number;
+	    z: number;
+	    aimYawDeg?: number;
+	    aimTiltDeg?: number;
+	    input: string;
+	    gainDb: number;
+	    delayMs: number;
+	    lowCutHz: number;
+	    horizDeg: number;
+	    vertDeg: number;
+	    muted?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Fill(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.z = source["z"];
+	        this.aimYawDeg = source["aimYawDeg"];
+	        this.aimTiltDeg = source["aimTiltDeg"];
+	        this.input = source["input"];
+	        this.gainDb = source["gainDb"];
+	        this.delayMs = source["delayMs"];
+	        this.lowCutHz = source["lowCutHz"];
+	        this.horizDeg = source["horizDeg"];
+	        this.vertDeg = source["vertDeg"];
+	        this.muted = source["muted"];
+	    }
+	}
 	export class Listener {
 	    x: number;
 	    y: number;
@@ -370,6 +408,10 @@ export namespace project {
 	    preset: string;
 	    speakers: Speaker[];
 	    subs: Speaker[];
+	    fills?: Fill[];
+	    mainMuted?: boolean;
+	    subMuted?: boolean;
+	    solo?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Venue(source);
@@ -380,6 +422,10 @@ export namespace project {
 	        this.preset = source["preset"];
 	        this.speakers = this.convertValues(source["speakers"], Speaker);
 	        this.subs = this.convertValues(source["subs"], Speaker);
+	        this.fills = this.convertValues(source["fills"], Fill);
+	        this.mainMuted = source["mainMuted"];
+	        this.subMuted = source["subMuted"];
+	        this.solo = source["solo"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -592,6 +638,40 @@ export namespace render {
 		    return a;
 		}
 	}
+	export class FillGainSuggestion {
+	    gainDb: number;
+	    rawGainDb: number;
+	    capped: boolean;
+	    targetRelDb: number;
+	    mainDb: number;
+	    centerMainDb: number;
+	    fillZeroDb: number;
+	    fillMinusMainDb: number;
+	    currentFillMinusMainDb: number;
+	    hasCurrentFillDb: boolean;
+	    points: number[][];
+	    bandsHz: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new FillGainSuggestion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gainDb = source["gainDb"];
+	        this.rawGainDb = source["rawGainDb"];
+	        this.capped = source["capped"];
+	        this.targetRelDb = source["targetRelDb"];
+	        this.mainDb = source["mainDb"];
+	        this.centerMainDb = source["centerMainDb"];
+	        this.fillZeroDb = source["fillZeroDb"];
+	        this.fillMinusMainDb = source["fillMinusMainDb"];
+	        this.currentFillMinusMainDb = source["currentFillMinusMainDb"];
+	        this.hasCurrentFillDb = source["hasCurrentFillDb"];
+	        this.points = source["points"];
+	        this.bandsHz = source["bandsHz"];
+	    }
+	}
 	export class MainHeatmap {
 	    levelDb: number[];
 	    interferenceDb: number[];
@@ -619,6 +699,8 @@ export namespace render {
 	    cols: number;
 	    rows: number;
 	    speakerIndex: number;
+	    target?: string;
+	    fillIndex?: number;
 	    signal: string;
 	
 	    static createFrom(source: any = {}) {
@@ -631,6 +713,8 @@ export namespace render {
 	        this.cols = source["cols"];
 	        this.rows = source["rows"];
 	        this.speakerIndex = source["speakerIndex"];
+	        this.target = source["target"];
+	        this.fillIndex = source["fillIndex"];
 	        this.signal = source["signal"];
 	    }
 	}
@@ -676,6 +760,30 @@ export namespace settings {
 
 export namespace venue {
 	
+	export class FillDelaySuggestion {
+	    delayMs: number;
+	    rawDelayMs: number;
+	    shortfallMs: number;
+	    negative: boolean;
+	    capped: boolean;
+	    point: number[];
+	    offsetMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FillDelaySuggestion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.delayMs = source["delayMs"];
+	        this.rawDelayMs = source["rawDelayMs"];
+	        this.shortfallMs = source["shortfallMs"];
+	        this.negative = source["negative"];
+	        this.capped = source["capped"];
+	        this.point = source["point"];
+	        this.offsetMs = source["offsetMs"];
+	    }
+	}
 	export class Preset {
 	    id: string;
 	    name: string;

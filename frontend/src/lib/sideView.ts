@@ -1,5 +1,20 @@
 import { clamp } from './format.ts'
 
+export const OUTDOOR_MAX_Z_M = 40
+
+/**
+ * 会場の高さ上限(m)。天井があるときは天井高、野外(0以下・未設定)のときは 40 m。
+ * 側面図と補助スピーカーの高さ数値欄で共有する。
+ */
+export function venueMaxZ(ceilingHeightM: number | null | undefined): number {
+  return ceilingHeightM !== null &&
+    ceilingHeightM !== undefined &&
+    Number.isFinite(ceilingHeightM) &&
+    ceilingHeightM > 0
+    ? ceilingHeightM
+    : OUTDOOR_MAX_Z_M
+}
+
 export interface SideSpeakerLike {
   id: string
   y: number

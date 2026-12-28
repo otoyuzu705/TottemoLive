@@ -5,7 +5,9 @@ package project
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
+	"strings"
 
 	"tottemolive/internal/params"
 )
@@ -34,6 +36,31 @@ const (
 	SubDelayMaxMs = 50.0
 	SubGainMinDb  = -24.0
 	SubGainMaxDb  = 12.0
+
+	FillKindFront = "front"
+
+	FillInputMono  = "mono"
+	FillInputLeft  = "left"
+	FillInputRight = "right"
+
+	SoloNone = ""
+	SoloMain = "main"
+	SoloSub  = "sub"
+	SoloFill = "fill"
+
+	FillGainMinDb     = -40.0
+	FillGainMaxDb     = 12.0
+	FillDelayMinMs    = 0.0
+	FillDelayMaxMs    = 200.0
+	FillLowCutMinHz   = 20.0
+	FillLowCutMaxHz   = 500.0
+	FillDefaultLowCut = 120.0
+	FillHorizMinDeg   = 20.0
+	FillHorizMaxDeg   = 180.0
+	FillDefaultHoriz  = 100.0
+	FillVertMinDeg    = 20.0
+	FillVertMaxDeg    = 180.0
+	FillDefaultVert   = 60.0
 )
 
 type Source struct {
@@ -55,11 +82,34 @@ type Speaker struct {
 	SubGainDb   float64 `json:"subGainDb,omitempty"`   // サブ専用(physical時のみ): 個別ゲイン(dB, -24..12)
 }
 
-// Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)の位置。
+// Fill は補助スピーカー(フロントフィルなど)。メインPA(Speakers)・サブ(Subs)とは別リストで扱う。
+type Fill struct {
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"` // "front" のみ(空・未知は "front")
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Z          float64 `json:"z"`
+	AimYawDeg  float64 `json:"aimYawDeg,omitempty"`  // 水平の向き(度)。0 = 客席側(+y)、正で右回り
+	AimTiltDeg float64 `json:"aimTiltDeg,omitempty"` // 上下の傾き(度)。0 = 水平、負で下向き、正で上向き
+	Input      string  `json:"input"`                // "mono"(=(L+R)/2) / "left" / "right"(空・未知は "mono")
+	GainDb     float64 `json:"gainDb"`               // -40..12
+	DelayMs    float64 `json:"delayMs"`              // 0..200
+	LowCutHz   float64 `json:"lowCutHz"`             // 20..500(0は未指定=既定120)
+	HorizDeg   float64 `json:"horizDeg"`             // 20..180(0は未指定=既定100)
+	VertDeg    float64 `json:"vertDeg"`              // 20..180(0は未指定=既定60)
+	Muted      bool    `json:"muted,omitempty"`
+}
+
+// Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)、Fills は補助スピーカーの位置。
+// Solo が空でないときは、指定された系統("main" / "sub" / "fill")だけを鳴らす(ミュートより優先)。
 type Venue struct {
-	Preset   string    `json:"preset"`
-	Speakers []Speaker `json:"speakers"`
-	Subs     []Speaker `json:"subs"`
+	Preset    string    `json:"preset"`
+	Speakers  []Speaker `json:"speakers"`
+	Subs      []Speaker `json:"subs"`
+	Fills     []Fill    `json:"fills,omitempty"`
+	MainMuted bool      `json:"mainMuted,omitempty"`
+	SubMuted  bool      `json:"subMuted,omitempty"`
+	Solo      string    `json:"solo,omitempty"`
 }
 
 // Listener は座席。YawDeg は 0 でステージ(-y方向)を向き、正で右回り。
@@ -205,8 +255,90 @@ func (p *Project) Normalize() {
 	_ = params.Clamp(p)
 	normalizeSubSpeakers(p.Venue.Subs)
 	normalizeSubSpeakers(p.Venue.Speakers)
+	normalizeFills(p.Venue.Fills)
+	switch p.Venue.Solo {
+	case SoloNone, SoloMain, SoloSub, SoloFill:
+	default:
+		p.Venue.Solo = SoloNone
+	}
 	p.Output.SampleRate = OutputSampleRate
 	p.Output.BitDepth = OutputBitDepth
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func clampFinite(v, lo, hi, def float64) float64 {
+	if !isFinite(v) {
+		return def
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func clampFiniteDefaultZero(v, lo, hi, def float64) float64 {
+	if !isFinite(v) || v == 0 {
+		return def
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func normalizeFills(fills []Fill) {
+	seen := make(map[string]bool, len(fills))
+	for i := range fills {
+		f := &fills[i]
+		base := strings.TrimSpace(f.ID)
+		if base == "" {
+			base = fmt.Sprintf("F%d", i+1)
+		}
+		id := base
+		for n := 2; seen[id]; n++ {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		seen[id] = true
+		f.ID = id
+
+		if f.Kind != FillKindFront {
+			f.Kind = FillKindFront
+		}
+		if !isFinite(f.X) {
+			f.X = 0
+		}
+		if !isFinite(f.Y) {
+			f.Y = 0
+		}
+		if !isFinite(f.Z) {
+			f.Z = 0
+		}
+		if !isFinite(f.AimYawDeg) {
+			f.AimYawDeg = 0
+		}
+		if !isFinite(f.AimTiltDeg) {
+			f.AimTiltDeg = 0
+		}
+		switch f.Input {
+		case FillInputMono, FillInputLeft, FillInputRight:
+		default:
+			f.Input = FillInputMono
+		}
+		f.GainDb = clampFinite(f.GainDb, FillGainMinDb, FillGainMaxDb, 0)
+		f.DelayMs = clampFinite(f.DelayMs, FillDelayMinMs, FillDelayMaxMs, 0)
+		f.LowCutHz = clampFiniteDefaultZero(f.LowCutHz, FillLowCutMinHz, FillLowCutMaxHz, FillDefaultLowCut)
+		f.HorizDeg = clampFiniteDefaultZero(f.HorizDeg, FillHorizMinDeg, FillHorizMaxDeg, FillDefaultHoriz)
+		f.VertDeg = clampFiniteDefaultZero(f.VertDeg, FillVertMinDeg, FillVertMaxDeg, FillDefaultVert)
+	}
 }
 
 func normalizeSubSpeakers(list []Speaker) {
@@ -237,6 +369,9 @@ func (p Project) Clone() Project {
 	p.Sources = append([]Source{}, p.Sources...)
 	p.Venue.Speakers = append([]Speaker{}, p.Venue.Speakers...)
 	p.Venue.Subs = append([]Speaker{}, p.Venue.Subs...)
+	if p.Venue.Fills != nil {
+		p.Venue.Fills = append([]Fill(nil), p.Venue.Fills...)
+	}
 	return p
 }
 

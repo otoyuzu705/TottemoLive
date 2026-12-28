@@ -254,6 +254,9 @@ TottemoLive/
 | `MainHeatmap(p Project, req MainHeatmapRequest) (MainHeatmap, error)` | メインPAの直接音の分布(帯域レベル・干渉・基準レベル、行優先のdB)を返す |
 | `MainSeatLevel(p Project, req MainHeatmapRequest) (MainSeatLevel, error)` | 座席の位置で計算した、メインPAの直接音の帯域レベル・干渉・基準レベルを返す |
 | `SuggestArray(p Project) (ArraySuggestion, error)` | メインの傾き・開き角・下段への集中の提案と、変更前後の客席の比較を返す。渡したProjectは変えない |
+| `AddDefaultFrontFills(p Project) (Project, error)` | 会場とメインに合わせた標準のフロントフィルを置いたProjectを返す |
+| `SuggestFillDelay(p Project, fillIndex int) (FillDelaySuggestion, error)` | 指定したフィルの遅延の提案を返す。負や上限超過の遅延が必要な場合も分かる |
+| `SuggestFillGain(p Project) (FillGainSuggestion, error)` | 全フィル共通の音量の提案と、代表席でのフィルとメインの差を返す |
 | `SubTiming(p Project) (SubTiming, error)` | サブ各台の実効遅延、前後ペアの遅延差、クロスオーバーでのメインとの位相差を返す |
 | `AlignSubArray(p Project) (SubAlignResult, error)` | 前後差を保ったまま共通遅延を再計算したProjectと、その時間合わせの状態を返す |
 | `ListSoundPresets() []SoundPresetInfo` | 音作りプリセット一覧(出荷時 + ユーザー保存) |
@@ -326,6 +329,9 @@ TottemoLive/
     "subs": [
       { "id": "SubL", "x": -7, "y": 1, "z": 0.3, "subDelayMs": 0, "subPolarity": "normal", "subGainDb": 0 },
       { "id": "SubR", "x": 7, "y": 1, "z": 0.3 }
+    ],
+    "fills": [
+      { "id": "FF1", "kind": "front", "x": -9, "y": 0, "z": 1.4, "aimYawDeg": 0, "aimTiltDeg": -2, "input": "mono", "gainDb": -4.5, "delayMs": 16.5, "lowCutHz": 120, "horizDeg": 100, "vertDeg": 60 }
     ]
   },
   "listener": { "x": 0, "y": 19, "z": 1.2, "yawDeg": 0 },
@@ -476,6 +482,29 @@ v1.4.1 で、新規プロジェクトの初期状態(座席 y = 19 m と、PA・
 - ほかの指向性のときは詳細ラインアレイへの切り替えを含めて提案する。無指向は実際のスピーカーより均一に届くので、切り替えるとばらつきの数値が増えることがある。
 - 提案は適用するまで `Project` に入らず、再生音も変わらない。地図には提案と現在の差を出し、表示中にプロジェクトが変わったら提案を破棄する。適用後は変更前の配置を比較元として残す。
 - 残響の大きさは指向性に連動しない。直接音が小さくなる案では響きの割合が増えるため、客席中央の変化量を表に出す。
+
+## 補助スピーカー（フロントフィル）
+
+`venue.fills` に、メイン・サブとは別のリストで持つ。メインとサブの処理は変えず、フィルが無いプロジェクトの音は追加前とビット単位で一致する。計算は `internal/render/fill.go` と `internal/venue/fill.go` にある。
+
+| 項目 | 範囲 | 既定値 |
+|---|---|---|
+| `kind` | `front` | `front` |
+| `input` | `mono`（左右の合計） / `left` / `right` | `mono` |
+| `gainDb` | −40〜12 dB | 提案値 |
+| `delayMs` | 0〜200 ms | 提案値 |
+| `lowCutHz` | 20〜500 Hz | 120 Hz |
+| `horizDeg` / `vertDeg` | 20〜180° | 100° / 60° |
+
+位置（`x` `y` `z`）、向き（`aimYawDeg` `aimTiltDeg`）、`muted` も台ごとに持つ。会場を切り替えると、フィル、ミュート、単独再生は解除される。
+
+- フィルの音は直接音と初期反射に入る。後期残響の励起にはまだ入れない。系統ごとの放射エネルギーと残響の連動は、開発計画の段階5でまとめて扱う。
+- 遅延の提案は、各フィルの正面の代表席で、最も早いメインより5 ms遅れて届くようにする。代表席の奥行きは5 mと客席の前方15%の小さいほう、耳の高さは1.2 m。15%だけで決めると、広い会場の前方5 mでフィルがメインより先に届き、音像が足元へ引かれるおそれがある。
+- 音量の提案は、代表席でのフィルの合計（1〜4 kHzの平均パワー）が、「代表席でのメイン」と「客席中央でのメイン」の大きいほうより3 dB低くなる値にする。前者だけだと、メインが前方に届かない設定でフィルも小さくなり、不足を補えない。現在の各台の音量（ミュート中の台は除く）で、代表席のフィルがメインより6 dBを超えて大きいときは、画面で知らせる。
+- 提案はボタンを押したときだけ反映する。位置を動かして提案から2 ms以上ずれたときは印を付け、値は変えない。
+- 系統のミュート（`mainMuted` / `subMuted`、フィルは各台の `muted`）と単独再生（`solo`: `main` / `sub` / `fill`）は書き出しにも反映する。単独再生はミュートより優先する。有効なあいだはヘッダーと会場マップに警告と解除ボタンを出す。最後にラウドネスをそろえるため、単独再生では系統間の音量差は聴き取れない。
+- 分布の「対象」では、全台+補助、メインだけ、補助だけ、各台を選べる。0 dBの基準は、フィルやミュートに依らずメイン全台で決める。メインとフィルを一緒に足すときは、サブが有効ならメインにクロスオーバーの高域通過を掛け、再生と同じ位相で干渉を求める。対象はIDで持ち、比較元に無い台では「比較元との差」だけを無効にする。
+- 角度の提案（`SuggestArray`）はメインだけで計算し、フィルの有無で結果を変えない。
 
 ## 空気吸収の補正(FOH基準)
 

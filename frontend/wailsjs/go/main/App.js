@@ -6,6 +6,10 @@ export function AddAudioFiles(arg1) {
   return window['go']['main']['App']['AddAudioFiles'](arg1);
 }
 
+export function AddDefaultFrontFills(arg1) {
+  return window['go']['main']['App']['AddDefaultFrontFills'](arg1);
+}
+
 export function AlignSubArray(arg1) {
   return window['go']['main']['App']['AlignSubArray'](arg1);
 }
@@ -136,4 +140,12 @@ export function SubTiming(arg1) {
 
 export function SuggestArray(arg1) {
   return window['go']['main']['App']['SuggestArray'](arg1);
+}
+
+export function SuggestFillDelay(arg1, arg2) {
+  return window['go']['main']['App']['SuggestFillDelay'](arg1, arg2);
+}
+
+export function SuggestFillGain(arg1) {
+  return window['go']['main']['App']['SuggestFillGain'](arg1);
 }

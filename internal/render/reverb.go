@@ -10,32 +10,53 @@ import (
 )
 
 // radiatedProc は、スピーカーから放射された音のモノラル表現(会場の残響を励起する音)を作る処理器。
-// サブが無効なら バスの左右平均。有効なら メインの高域(クロスオーバーより上)の左右平均 +
+// フィルは後期残響の励起に加えない(段階5で扱う)。
+// サブが無効なら バスの左右平均(メインが鳴らないときは無音)。有効なら メインの高域(クロスオーバーより上)の左右平均 +
 // サブの低域(左右の合計のクロスオーバーより下に、サブのレベルを掛けたものの半分)。
+// メインが鳴らないときはメインの高域を、サブが鳴らないときはサブの低域を励起から除く。
+// サブが有効のままミュートされても、メインのクロスオーバーは外さない(ミュートで音色が変わらないように)。
 // 半分にするのは、サブ経路のモノ合計(左右の和)をメイン2本が出す低域(左右平均)の大きさにそろえるため:
 // サブ 0 dB で、分けない場合(左右平均)と同じ大きさになり、サブのレベルを上げると残響の低域もその分増える。
 // 実際の会場では、サブが強く鳴るほど部屋の低域の残響も増える。
 type radiatedProc struct {
-	active bool
-	hp     [2]*dsp.LR4
-	lp     *dsp.LR4
-	g      float32
-	mono   []float32
-	tmp    [3][]float32 // 左の高域・右の高域・合計の低域(別々の配列で並列に計算する)
+	active     bool // サブ経路が有効か(クロスオーバーの有無)
+	mainOn     bool // メインを励起に含めるか
+	subSoundOn bool // サブを励起に含めるか
+	hp         [2]*dsp.LR4
+	lp         *dsp.LR4
+	g          float32
+	mono       []float32
+	tmp        [3][]float32 // 左の高域・右の高域・合計の低域(別々の配列で並列に計算する)
 }
 
 // radiatedParallelMinFrames は、radiatedProc.Process が3本のフィルタを並列に処理し始めるフレーム数。
 const radiatedParallelMinFrames = 4096
 
 func newRadiatedProc(active bool, sub project.Sub) *radiatedProc {
-	r := &radiatedProc{active: active}
-	if active {
+	return newRadiatedProcWithMutes(active, true, active, sub)
+}
+
+func newRadiatedProcWithMutes(subOn, mainOn, subSoundOn bool, sub project.Sub) *radiatedProc {
+	r := &radiatedProc{
+		active:     subOn,
+		mainOn:     mainOn,
+		subSoundOn: subOn && subSoundOn,
+	}
+	if subOn {
 		fs := float64(sampleRate)
-		r.hp = [2]*dsp.LR4{dsp.NewLR4HighPass(fs, sub.CrossoverHz), dsp.NewLR4HighPass(fs, sub.CrossoverHz)}
-		r.lp = dsp.NewLR4LowPass(fs, sub.CrossoverHz)
-		r.g = float32(dsp.DbToLin(sub.LevelDb) / 2)
+		if mainOn {
+			r.hp = [2]*dsp.LR4{dsp.NewLR4HighPass(fs, sub.CrossoverHz), dsp.NewLR4HighPass(fs, sub.CrossoverHz)}
+		}
+		if r.subSoundOn {
+			r.lp = dsp.NewLR4LowPass(fs, sub.CrossoverHz)
+			r.g = float32(dsp.DbToLin(sub.LevelDb) / 2)
+		}
 	}
 	return r
+}
+
+func (r *radiatedProc) anyOn() bool {
+	return r.mainOn || r.subSoundOn
 }
 
 // Process はバスの続きから、放射された音のモノラル表現を返す(戻り値は次の呼び出しまで有効)。
@@ -51,6 +72,10 @@ func (r *radiatedProc) Process(bus [][]float32) []float32 {
 		}
 	}
 	mono := r.mono[:n]
+	if !r.anyOn() {
+		clear(mono)
+		return mono
+	}
 	if !r.active {
 		for i := range mono {
 			mono[i] = (bus[0][i] + bus[1][i]) / 2
@@ -66,23 +91,49 @@ func (r *radiatedProc) Process(bus [][]float32) []float32 {
 		}
 		r.lp.Process(t2)
 	}
-	if n >= radiatedParallelMinFrames && runtime.GOMAXPROCS(0) > 1 {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); hpR() }()
-		go func() { defer wg.Done(); lpSum() }()
-		hpL()
-		wg.Wait()
-	} else {
-		hpL()
-		hpR()
-		lpSum()
+	if r.mainOn && r.subSoundOn {
+		if n >= radiatedParallelMinFrames && runtime.GOMAXPROCS(0) > 1 {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); hpR() }()
+			go func() { defer wg.Done(); lpSum() }()
+			hpL()
+			wg.Wait()
+		} else {
+			hpL()
+			hpR()
+			lpSum()
+		}
+		clear(mono)
+		for i := range mono {
+			mono[i] += t0[i] / 2
+			mono[i] += t1[i] / 2
+			mono[i] += t2[i] * r.g
+		}
+		return mono
 	}
 	clear(mono)
-	for i := range mono {
-		mono[i] += t0[i] / 2
-		mono[i] += t1[i] / 2
-		mono[i] += t2[i] * r.g
+	if r.mainOn {
+		if n >= radiatedParallelMinFrames && runtime.GOMAXPROCS(0) > 1 {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() { defer wg.Done(); hpR() }()
+			hpL()
+			wg.Wait()
+		} else {
+			hpL()
+			hpR()
+		}
+		for i := range mono {
+			mono[i] += t0[i] / 2
+			mono[i] += t1[i] / 2
+		}
+	}
+	if r.subSoundOn {
+		lpSum()
+		for i := range mono {
+			mono[i] += t2[i] * r.g
+		}
 	}
 	return mono
 }
@@ -93,6 +144,7 @@ func radiatedMono(bus [][]float32, active bool, sub project.Sub) []float32 {
 }
 
 // reverbProc はスピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む処理器。
+// フィルは後期残響の励起に加えない(段階5で扱う)。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
 // 左右のIRは長さ・分割サイズが同じなので、1つの畳み込み器(周波数領域遅延線を共有、ブロックは並列)で処理する。
 type reverbProc struct {
@@ -102,14 +154,22 @@ type reverbProc struct {
 }
 
 func newReverbProc(pp *prepared, ir [][]float32) *reverbProc {
-	sub := pp.p.Sub
-	active := subsActive(pp.p)
-	if !active {
+	p := pp.p
+	sub := p.Sub
+	subOn := subsActive(p)
+	mainOn := mainAudible(p)
+	subSoundOn := subAudible(p)
+	if !subOn {
 		sub = project.Sub{} // サブが無効なら、サブの設定は残響に影響しない
 	}
+	rad := newRadiatedProcWithMutes(subOn, mainOn, subSoundOn, sub)
+	var conv *dsp.StreamConvolver
+	if rad.anyOn() {
+		conv = dsp.NewStreamConvolver(ir[0], ir[1])
+	}
 	return &reverbProc{
-		rad:  newRadiatedProc(active, sub),
-		conv: dsp.NewStreamConvolver(ir[0], ir[1]),
+		rad:  rad,
+		conv: conv,
 		out:  newFrameQueue(2),
 	}
 }
@@ -117,13 +177,22 @@ func newReverbProc(pp *prepared, ir [][]float32) *reverbProc {
 // Push はバスの続き(ステレオ)を与える。バスは Push の間だけ読む(返った後は触らない)。
 // 呼び出し側(パス1)は、次のチャンクの先読みを別の面に書いて Push と重ねるので、この不変条件が前提になる。
 func (r *reverbProc) Push(bus [][]float32) {
+	if !r.rad.anyOn() {
+		n := len(bus[0])
+		if n > 0 {
+			r.out.push([][]float32{make([]float32, n), make([]float32, n)})
+		}
+		return
+	}
 	mono := r.rad.Process(bus)
 	r.out.push(r.conv.Process(mono))
 }
 
 // Flush は入力の終わりを知らせ、残響の尾を出す。
 func (r *reverbProc) Flush() {
-	r.out.push(r.conv.Flush())
+	if r.conv != nil {
+		r.out.push(r.conv.Flush())
+	}
 	r.out.end()
 }
 

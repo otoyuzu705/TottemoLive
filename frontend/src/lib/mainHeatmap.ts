@@ -50,10 +50,35 @@ export interface MainHeatmapSpatialLike {
   arrayCurve?: number
 }
 
+export interface MainHeatmapFillLike {
+  id?: string
+  x: number
+  y: number
+  z: number
+  aimYawDeg?: number
+  aimTiltDeg?: number
+  input?: string
+  gainDb?: number
+  delayMs?: number
+  lowCutHz?: number
+  horizDeg?: number
+  vertDeg?: number
+  muted?: boolean
+}
+
 export interface MainHeatmapProjectLike {
   venue: {
     preset: string
     speakers: readonly MainHeatmapSpeakerLike[]
+    subs?: readonly unknown[]
+    fills?: readonly MainHeatmapFillLike[]
+    mainMuted?: boolean
+    subMuted?: boolean
+    solo?: string
+  }
+  sub?: {
+    enabled?: string
+    crossoverHz?: number
   }
   listener: {
     x?: number
@@ -68,6 +93,209 @@ export interface MainHeatmapBaselineMeta {
   presetId: string
   resetSeq: number
   speakerCount: number
+  fillCount?: number
+}
+
+export type MainTargetSelection =
+  | { kind: 'all' }
+  | { kind: 'main' }
+  | { kind: 'fill' }
+  | { kind: 'speaker'; id: string }
+  | { kind: 'fillSingle'; id: string }
+
+export interface MainTargetOption {
+  value: string
+  label: string
+  selection: MainTargetSelection
+}
+
+export interface MainTargetRequestFields {
+  target: string
+  speakerIndex: number
+  fillIndex?: number
+}
+
+export interface MainDiffBaselineVenueLike {
+  speakers: readonly { id: string }[]
+  fills?: readonly { id: string; muted?: boolean }[]
+  mainMuted?: boolean
+  subMuted?: boolean
+  solo?: string
+}
+
+export function isSameMainTargetSelection(a: MainTargetSelection, b: MainTargetSelection): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'speaker' && b.kind === 'speaker') return a.id === b.id
+  if (a.kind === 'fillSingle' && b.kind === 'fillSingle') return a.id === b.id
+  return true
+}
+
+/**
+ * ID ベースの対象選択を、指定プロジェクトの speakerIndex / fillIndex へ解決する。
+ * 選んだ ID がそのプロジェクトに存在しない場合は null を返す(別の台同士の差を出さない)。
+ */
+export function resolveMainTargetRequestFields(
+  sel: MainTargetSelection,
+  speakers: readonly { id: string }[],
+  fills?: readonly { id: string }[],
+): MainTargetRequestFields | null {
+  switch (sel.kind) {
+    case 'all':
+      return { target: '', speakerIndex: -1 }
+    case 'main':
+      return { target: 'main', speakerIndex: -1 }
+    case 'fill':
+      return { target: 'fill', speakerIndex: -1 }
+    case 'speaker': {
+      const idx = speakers.findIndex((s) => s.id === sel.id)
+      return idx >= 0 ? { target: '', speakerIndex: idx } : null
+    }
+    case 'fillSingle': {
+      const idx = (fills ?? []).findIndex((f) => f.id === sel.id)
+      return idx >= 0 ? { target: 'fill', speakerIndex: -1, fillIndex: idx } : null
+    }
+  }
+}
+
+export function formatMainTargetValue(sel: MainTargetSelection): string {
+  switch (sel.kind) {
+    case 'all':
+      return 'all'
+    case 'main':
+      return 'main'
+    case 'fill':
+      return 'fill'
+    case 'speaker':
+      return `speaker:${sel.id}`
+    case 'fillSingle':
+      return `fill:${sel.id}`
+  }
+}
+
+export function parseMainTargetValue(value: string): MainTargetSelection {
+  if (value === 'all' || value === '-1') return { kind: 'all' }
+  if (value === 'main') return { kind: 'main' }
+  if (value === 'fill') return { kind: 'fill' }
+  if (value.startsWith('speaker:')) {
+    const id = value.slice('speaker:'.length)
+    return id ? { kind: 'speaker', id } : { kind: 'all' }
+  }
+  if (value.startsWith('fill:')) {
+    const id = value.slice('fill:'.length)
+    return id ? { kind: 'fillSingle', id } : { kind: 'all' }
+  }
+  return { kind: 'all' }
+}
+
+/**
+ * 分布の「対象」選択肢を作る。
+ * フィルが無いときは「全台」+各メインスピーカーだけを返す。
+ * 値には番号でなく ID を使い、削除・並べ替えでも別の台を指さないようにする。
+ */
+export function buildMainTargetOptions(
+  speakers: readonly { id: string }[],
+  fills: readonly { id: string }[] | undefined,
+): MainTargetOption[] {
+  const fillList = fills ?? []
+  if (fillList.length === 0) {
+    return [
+      { value: 'all', label: '全台', selection: { kind: 'all' } },
+      ...speakers.map((s) => ({
+        value: `speaker:${s.id}`,
+        label: s.id,
+        selection: { kind: 'speaker' as const, id: s.id },
+      })),
+    ]
+  }
+  return [
+    { value: 'all', label: '全台+補助', selection: { kind: 'all' } },
+    { value: 'main', label: 'メインだけ', selection: { kind: 'main' } },
+    { value: 'fill', label: '補助だけ', selection: { kind: 'fill' } },
+    ...speakers.map((s) => ({
+      value: `speaker:${s.id}`,
+      label: s.id,
+      selection: { kind: 'speaker' as const, id: s.id },
+    })),
+    ...fillList.map((f) => ({
+      value: `fill:${f.id}`,
+      label: f.id,
+      selection: { kind: 'fillSingle' as const, id: f.id },
+    })),
+  ]
+}
+
+/**
+ * 現在のスピーカー・フィル一覧に対して選択を検証する。
+ * 比較元に無い台も選べるようにするため、ここでは比較元の有無で全台へ戻さない。
+ * 選んだ台が現在のプロジェクトから消えたときだけ全台へ戻す。
+ */
+export function sanitizeMainTarget(
+  sel: MainTargetSelection,
+  speakers: readonly { id: string }[],
+  fills?: readonly { id: string }[],
+): MainTargetSelection {
+  const fillList = fills ?? []
+  if (sel.kind === 'speaker') {
+    return speakers.some((s) => s.id === sel.id) ? sel : { kind: 'all' }
+  }
+  if (fillList.length === 0 && (sel.kind === 'main' || sel.kind === 'fill' || sel.kind === 'fillSingle')) {
+    return { kind: 'all' }
+  }
+  if (sel.kind === 'fillSingle') {
+    return fillList.some((f) => f.id === sel.id) ? sel : { kind: 'all' }
+  }
+  return sel
+}
+
+/**
+ * 現在の対象について「比較元との差」を無効にする短い理由を返す(有効なら空文字)。
+ * - 単体のスピーカー/フィルが比較元に無い(ID不一致)場合は無効。
+ * - 対象「補助だけ」で、比較元にフィルが0台または補助が1台も鳴らない場合は無効。
+ */
+export function getMainDiffDisabledReason(
+  sel: MainTargetSelection,
+  baselineVenue: MainDiffBaselineVenueLike | null | undefined,
+): string {
+  if (!baselineVenue) return ''
+  const baseSpeakers = baselineVenue.speakers
+  const baseFills = baselineVenue.fills ?? []
+  if (sel.kind === 'speaker') {
+    if (!baseSpeakers.some((s) => s.id === sel.id)) {
+      return '比較元にこのスピーカーがありません'
+    }
+  } else if (sel.kind === 'fillSingle') {
+    if (!baseFills.some((f) => f.id === sel.id)) {
+      return '比較元にこの補助スピーカーがありません'
+    }
+  } else if (sel.kind === 'fill') {
+    if (baseFills.length === 0) {
+      return '比較元に補助スピーカーがありません'
+    }
+    const solo =
+      baselineVenue.solo === 'main' || baselineVenue.solo === 'sub' || baselineVenue.solo === 'fill'
+        ? baselineVenue.solo
+        : ''
+    const anyAudible = baseFills.some((f) => (solo !== '' ? solo === 'fill' : !f.muted))
+    if (!anyAudible) {
+      return '比較元で補助が鳴っていません'
+    }
+  }
+  return ''
+}
+
+export function isSingleTargetSelection(sel: MainTargetSelection): boolean {
+  return sel.kind === 'speaker' || sel.kind === 'fillSingle'
+}
+
+export function sanitizeMainMetricForTarget(
+  metric: MainMetric,
+  sel: MainTargetSelection,
+  hasBaseline: boolean,
+  diffDisabled = false,
+): MainMetric {
+  if (metric === 'interference' && isSingleTargetSelection(sel)) return 'level'
+  if (metric === 'diff' && (!hasBaseline || diffDisabled)) return 'level'
+  return metric
 }
 
 /** 届く大きさ(基準点比、-24..+12 dB)の逐次配色 */
@@ -330,14 +558,60 @@ function directivityKeyPart(s: MainHeatmapSpatialLike): unknown {
   return [mode, s.paHorizDeg, s.paVertDeg, s.arrayElements, s.arrayLengthM, s.arraySplayDeg, s.arrayCurve ?? 1]
 }
 
+function fillKeyTuple(f: MainHeatmapFillLike): unknown[] {
+  return [
+    f.x,
+    f.y,
+    f.z,
+    f.aimYawDeg ?? 0,
+    f.aimTiltDeg ?? 0,
+    f.input === 'left' || f.input === 'right' ? f.input : 'mono',
+    f.gainDb ?? 0,
+    f.delayMs ?? 0,
+    f.lowCutHz ?? 0,
+    f.horizDeg ?? 0,
+    f.vertDeg ?? 0,
+  ]
+}
+
 function mainCommonProjectKeyParts(
   p: MainHeatmapProjectLike,
-  req: Pick<render.MainHeatmapRequest, 'hz' | 'speakerIndex' | 'signal'>,
+  req: Pick<render.MainHeatmapRequest, 'hz' | 'speakerIndex' | 'signal' | 'target' | 'fillIndex'>,
   widthM: number,
   depthM: number,
 ): unknown[] {
   const sp = p.spatial
   const airComp = sp.airAbsorption > 0 && sp.airCompensation > 0 ? [sp.airCompensation, sp.airCompensationMaxDb] : null
+  const target = req.target ?? ''
+  const fillIdx = req.fillIndex !== undefined && req.fillIndex !== null && req.fillIndex >= 0 ? req.fillIndex : null
+  const fills = p.venue.fills ?? []
+  const solo = p.venue.solo === 'main' || p.venue.solo === 'sub' || p.venue.solo === 'fill' ? p.venue.solo : ''
+
+  // Go MainHeatmapFor / MainSeatLevelFor の分岐に合わせて、結果に影響する系統・フィルだけを含める。
+  // subMuted や、対象外・ミュート済みのフィル、fill.id はキーに含めない。
+  // メインとフィルを一緒に足すときだけ、サブの有効状態(台数を含む)とクロスオーバーを含める。
+  let targetKeyPart: unknown = null
+  if (fillIdx !== null) {
+    const f = fills[fillIdx]
+    targetKeyPart = ['fillIdx', fillIdx, f ? fillKeyTuple(f) : null]
+  } else if (target === 'main') {
+    targetKeyPart = 'main'
+  } else if (target === 'fill') {
+    targetKeyPart = ['fillAll', fills.map(fillKeyTuple)]
+  } else if (req.speakerIndex >= 0) {
+    targetKeyPart = ['spk', req.speakerIndex]
+  } else {
+    const mainOn = solo !== '' ? solo === 'main' : !p.venue.mainMuted
+    const audibleFills = fills.filter((f) => (solo !== '' ? solo === 'fill' : !f.muted))
+    if (mainOn && audibleFills.length > 0) {
+      const subCount = p.venue.subs?.length ?? 0
+      const subsActive = p.sub?.enabled === 'on' && subCount > 0
+      targetKeyPart = ['all', mainOn, audibleFills.map(fillKeyTuple), [subsActive, subCount, subsActive ? (p.sub?.crossoverHz ?? 0) : 0]]
+    } else if (!mainOn) {
+      targetKeyPart = ['all', mainOn, audibleFills.map(fillKeyTuple)]
+    }
+  }
+
   return [
     p.venue.preset,
     widthM,
@@ -345,6 +619,7 @@ function mainCommonProjectKeyParts(
     req.hz,
     req.speakerIndex,
     req.signal,
+    targetKeyPart,
     p.listener.z,
     sp.distanceRolloff,
     sp.airAbsorption,
@@ -360,6 +635,7 @@ function mainCommonProjectKeyParts(
  * - スピーカーは i%2 の割り当てに関わるので順番を含め、位置と向きを含める。
  * - 空気吸収補正が無効(airAbsorption<=0 または airCompensation<=0)のときは maxDb を含めない。
  * - omni のときは指向性角度・アレイ設定を含めず、horn のときはアレイ設定を含めない。
+ * - target / fillIndex / mainMuted / solo / 鳴るフィルを含め、subMuted やミュート済みフィルは含めない。
  */
 export function buildMainRequestKey(
   p: MainHeatmapProjectLike,
@@ -376,7 +652,7 @@ export function buildMainRequestKey(
  */
 export function buildMainSeatRequestKey(
   p: MainHeatmapProjectLike,
-  req: Pick<render.MainHeatmapRequest, 'hz' | 'speakerIndex' | 'signal'>,
+  req: Pick<render.MainHeatmapRequest, 'hz' | 'speakerIndex' | 'signal' | 'target' | 'fillIndex'>,
   widthM: number,
   depthM: number,
 ): string {

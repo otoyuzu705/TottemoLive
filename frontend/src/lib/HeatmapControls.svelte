@@ -14,9 +14,8 @@
     type HeatmapMode,
     type MainMetric,
     type MainSignal,
+    type MainTargetOption,
   } from './mainHeatmap'
-  import type { project } from '../../wailsjs/go/models'
-
   interface Props {
     mode: HeatmapMode
     onModeChange: (mode: HeatmapMode) => void
@@ -28,15 +27,17 @@
     subError: string
     subSeatDb: number | null
     // メインPA分布
-    speakers: readonly project.Speaker[]
+    targetOptions: readonly MainTargetOption[]
+    mainTargetValue: string
+    onMainTargetChange: (value: string) => string
+    mainInterfDisabled: boolean
+    mainDiffDisabledReason?: string
     mainHz: number
     onMainHzChange: (hz: number) => void
-    mainSpeakerIndex: number
-    onMainSpeakerIndexChange: (index: number) => void
     mainSignal: MainSignal
     onMainSignalChange: (signal: MainSignal) => void
     mainMetric: MainMetric
-    onMainMetricChange: (metric: MainMetric) => void
+    onMainMetricChange: (metric: MainMetric) => MainMetric
     mainLoading: boolean
     mainError: string
     mainSeatLoading: boolean
@@ -60,11 +61,13 @@
     subLoading,
     subError,
     subSeatDb,
-    speakers,
+    targetOptions,
+    mainTargetValue,
+    onMainTargetChange,
+    mainInterfDisabled,
+    mainDiffDisabledReason = '',
     mainHz,
     onMainHzChange,
-    mainSpeakerIndex,
-    onMainSpeakerIndexChange,
     mainSignal,
     onMainSignalChange,
     mainMetric,
@@ -171,13 +174,15 @@
     <label class="hm-field">
       <span>対象</span>
       <select
-        value={String(mainSpeakerIndex)}
-        onchange={(e) => onMainSpeakerIndexChange(parseInt(e.currentTarget.value, 10))}
+        value={mainTargetValue}
+        onchange={(e) => {
+          const accepted = onMainTargetChange(e.currentTarget.value)
+          e.currentTarget.value = accepted
+        }}
         aria-label="メインPA分布の対象スピーカー"
       >
-        <option value="-1">全台</option>
-        {#each speakers as s, i (s.id)}
-          <option value={String(i)}>{s.id}</option>
+        {#each targetOptions as opt (opt.value)}
+          <option value={opt.value}>{opt.label}</option>
         {/each}
       </select>
     </label>
@@ -199,16 +204,22 @@
       <span>表示</span>
       <select
         value={mainMetric}
-        onchange={(e) => onMainMetricChange(e.currentTarget.value as MainMetric)}
+        onchange={(e) => {
+          const accepted = onMainMetricChange(e.currentTarget.value as MainMetric)
+          e.currentTarget.value = accepted
+        }}
         aria-label="メインPA分布の表示種別"
       >
         <option value="level">届く大きさ</option>
-        <option value="interference" disabled={mainSpeakerIndex !== -1}>打ち消し</option>
+        <option value="interference" disabled={mainInterfDisabled}>打ち消し</option>
         {#if hasBaseline}
-          <option value="diff">比較元との差</option>
+          <option value="diff" disabled={Boolean(mainDiffDisabledReason)} title={mainDiffDisabledReason || undefined}>比較元との差</option>
         {/if}
       </select>
     </label>
+    {#if hasBaseline && mainDiffDisabledReason}
+      <span class="hm-hint" role="status">比較元との差は無効: {mainDiffDisabledReason}</span>
+    {/if}
 
     <div class="hm-compare">
       <button type="button" class="hm-btn" disabled={compareDisabled} onclick={onCaptureBaseline}>

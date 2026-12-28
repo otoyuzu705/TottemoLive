@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"tottemolive/internal/venue"
 )
 
 // 先行プレビューの窓は、曲全体の同じ範囲と(ラウドネスの推定の誤差を除いて)同じ音になる。
@@ -55,7 +57,7 @@ func checkWindowMatchesFull(t *testing.T, airComp float64) {
 		resid := 1 - xy*xy/(xx*yy)
 		gainDb := 20 * math.Log10(math.Abs(gain))
 		t.Logf("start %.1f s (window at %.2f s): gain error %.2f dB, residual %.1e", start, w.StartSec, gainDb, resid)
-		if resid > 5e-3 { // 形が一致する(−30 dB より小さい)
+		if resid > 1e-9 { // 形が一致する
 			t.Errorf("start %v: window differs from full (residual %.1e)", start, resid)
 		}
 		if math.Abs(gainDb) > 2 {
@@ -136,5 +138,49 @@ func TestPreviewWindowLoudnessOnLongSong(t *testing.T) {
 		if math.Abs(gainDb) > 1.5 {
 			t.Errorf("start %v: loudness estimate off by %.2f dB", start, gainDb)
 		}
+	}
+}
+
+// 曲の途中(s0 > lookback、a > 0)から始まる窓でも、残響IR長ぶんの遡りで曲全体と一致することを確かめる。
+func TestPreviewWindowLookbackReverbTail(t *testing.T) {
+	dir := t.TempDir()
+	p := testProject(makeSource(t, dir)) // ffmpeg の有無確認
+	src := filepath.Join(dir, "six_sec.wav")
+	// 1〜2 秒の強い過渡音が 2.5 秒開始の窓に長い残響尾を落とすようにする
+	out, err := exec.Command("ffmpeg", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=6:sample_rate=48000",
+		"-filter_complex", "[0]volume='if(between(t,1.5,2.2),0.9,0.05)':eval=frame", src).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+	p.Sources[0].Path = src
+	// livehouse(RT60 0.5 s)で、s0=2.5 s ならフル lookback(~0.6 s)でも a>0、IR/8(~0.075 s)だと残響尾が欠ける
+	p, err = venue.Apply(p, "livehouse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := newTestEngine(t).Preview(context.Background(), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEngine(t)
+	w, err := e.previewWindow(context.Background(), p, 2.5, 2.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := int(math.Round(w.StartSec * sampleRate))
+	var xy, xx, yy float64
+	for c := 0; c < 2; c++ {
+		for i, v := range w.Audio[c] {
+			f := float64(full.Audio[c][off+i])
+			xy += float64(v) * f
+			xx += float64(v) * float64(v)
+			yy += f * f
+		}
+	}
+	resid := 1 - xy*xy/(xx*yy)
+	t.Logf("lookback window at %.2f s: residual %.1e", w.StartSec, resid)
+	if resid > 1e-9 {
+		t.Errorf("lookback window differs from full (residual %.1e > 1e-9)", resid)
 	}
 }

@@ -1,6 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView.ts'
+import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ, venueMaxZ } from './sideView.ts'
+
+test('venueMaxZ returns ceiling height when enclosed and 40 m when outdoor', () => {
+  assert.equal(venueMaxZ(12), 12)
+  assert.equal(venueMaxZ(25), 25)
+  assert.equal(venueMaxZ(60), 60)
+  assert.equal(venueMaxZ(0), 40)
+  assert.equal(venueMaxZ(-5), 40)
+  assert.equal(venueMaxZ(null), 40)
+  assert.equal(venueMaxZ(undefined), 40)
+})
 
 test('groupSideSpeakers groups overlapping L/R and splits when moved apart', () => {
   const same = groupSideSpeakers([

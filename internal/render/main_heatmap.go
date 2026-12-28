@@ -8,6 +8,7 @@ import (
 
 	"gonum.org/v1/gonum/dsp/fourier"
 
+	"tottemolive/internal/dsp"
 	"tottemolive/internal/project"
 	"tottemolive/internal/spatial"
 	"tottemolive/internal/venue"
@@ -22,25 +23,50 @@ const (
 	MainSignalUncorrelated = "uncorrelated"
 	MainSignalIdentical    = "identical"
 
+	// MainTargetAll / MainTargetMain / MainTargetFill は分布・座席レベルの計算対象。
+	// 空文字(既定)は既存互換: SpeakerIndex=-1 なら鳴っているメイン+フィル全台、0以上ならそのメイン1台。
+	// "main" / "fill" はミュート・Solo に依らずその系統だけを対象にする。
+	MainTargetAll  = ""
+	MainTargetMain = "main"
+	MainTargetFill = "fill"
+
 	// thirdOctHalfRatio は 1/3 オクターブ帯域の片側比 2^(1/6)。
 	thirdOctHalfRatio = 1.122462048309373
 
 	// mainSeatFFTSize は MainSeatLevelFor で FIR の 1/3 オクターブ帯域平均パワーを求める FFT 長。
 	// df = 48000 / 8192 = 5.86 Hz (500 Hz 帯域で約 20 ビン)。
-	mainSeatFFTSize = 8192
+	// フィルを含むときは低域(200..500 Hz)の LR4 位相・長遅延の干渉を精確に取るため 32768 を使う(df = 1.46 Hz)。
+	mainSeatFFTSize     = 8192
+	mainSeatFillFFTSize = 32768
 )
 
-// MainHeatmapRequest はメインPA直接音分布の計算条件。
+type mainSeatFFTWork struct {
+	fft *fourier.FFT
+	buf []float64
+}
+
+var (
+	mainSeatFFTPool = sync.Pool{New: func() any {
+		return &mainSeatFFTWork{fft: fourier.NewFFT(mainSeatFFTSize), buf: make([]float64, mainSeatFFTSize)}
+	}}
+	fillSeatFFTPool = sync.Pool{New: func() any {
+		return &mainSeatFFTWork{fft: fourier.NewFFT(mainSeatFillFFTSize), buf: make([]float64, mainSeatFillFFTSize)}
+	}}
+)
+
+// MainHeatmapRequest はメインPA・フィル直接音分布の計算条件。
 type MainHeatmapRequest struct {
 	Hz           float64 `json:"hz"`
 	Cols         int     `json:"cols"`
 	Rows         int     `json:"rows"`
-	SpeakerIndex int     `json:"speakerIndex"` // -1=全台、0以上=その1台だけ
-	Signal       string  `json:"signal"`       // "uncorrelated" / "identical"
+	SpeakerIndex int     `json:"speakerIndex"`        // -1=全台、0以上=そのメイン1台だけ(既存の意味を維持)
+	Target       string  `json:"target,omitempty"`    // ""(既定=全台) / "main" / "fill"
+	FillIndex    *int    `json:"fillIndex,omitempty"` // nil でなく 0 以上なら、そのフィル1台だけ
+	Signal       string  `json:"signal"`              // "uncorrelated" / "identical"
 }
 
 // MainHeatmap は会場の水平面(x=-幅/2..幅/2, y=0..奥行, z=listener.z、行優先)における
-// メインPA直接音の1/3オクターブ帯域レベル分布と干渉分布(dB)。
+// 直接音の1/3オクターブ帯域レベル分布と干渉分布(dB)。
 type MainHeatmap struct {
 	LevelDb        []float64 `json:"levelDb"`
 	InterferenceDb []float64 `json:"interferenceDb"`
@@ -50,8 +76,9 @@ type MainHeatmap struct {
 	Hz             float64   `json:"hz"`
 }
 
-// MainSeatLevel はリスナー位置(x, y, z)で直接計算したメインPA直接音の
-// 1/3オクターブ帯域レベル・干渉(dB)と、基準点(fohReference の x, y と高さ listener.z)の基準レベル(dB)。
+// MainSeatLevel はリスナー位置(x, y, z)で直接計算した直接音の
+// 1/3オクターブ帯域レベル・干渉(dB)と、基準点(fohReference の x, y と高さ listener.z)の
+// メイン全台基準レベル(dB)。
 type MainSeatLevel struct {
 	LevelDb        float64 `json:"levelDb"`
 	InterferenceDb float64 `json:"interferenceDb"`
@@ -59,31 +86,47 @@ type MainSeatLevel struct {
 }
 
 type mainHeatmapSpk struct {
-	s    project.Speaker
-	aim  spatial.SpeakerAim
-	comp spatial.AirComp
-	ch   int
+	s              project.Speaker
+	aim            spatial.SpeakerAim
+	comp           spatial.AirComp
+	ch             int // メイン用(レガシー経路で使用)
+	isFill         bool
+	wL, wR         float64 // L/R 成分への入力振幅係数(mono は 0.5, 0.5)
+	wSelf          float64 // 無相関パワー和における自己重み
+	dir            spatial.DirectivityParams
+	dirIdx         int // fillModels の添字
+	hp             *dsp.LR4
+	hpResp         []complex128
+	linGain        float64
+	extraDelaySamp int
+}
+
+type fillDirKey struct {
+	horizDeg float64
+	vertDeg  float64
 }
 
 type mainHeatmapContext struct {
-	hz          float64
-	fLo         float64
-	fHi         float64
-	bandW       float64
-	dir         spatial.DirectivityParams
-	model       *spatial.DirectBandModel
-	bandFreqs   []float64
-	dfQ         float64 // bandFreqs の等間隔ステップ(Hz)
-	f0Q         float64 // bandFreqs[0](Hz)
-	hasCorrPair bool
-	rolloff     float64
-	airScale    float64
-	lz          float64
-	refDb       float64
-	sel         []mainHeatmapSpk
-	allSpk      []mainHeatmapSpk
-	identical   bool
-	// monoSingleSpk は会場全体のスピーカーが1台のとき true。
+	hz           float64
+	fLo          float64
+	fHi          float64
+	bandW        float64
+	dir          spatial.DirectivityParams
+	model        *spatial.DirectBandModel
+	fillModels   []*spatial.DirectBandModel
+	bandFreqs    []float64
+	dfQ          float64 // bandFreqs の等間隔ステップ(Hz)
+	f0Q          float64 // bandFreqs[0](Hz)
+	hasCorrPair  bool
+	hasFillInSel bool
+	rolloff      float64
+	airScale     float64
+	lz           float64
+	refDb        float64
+	sel          []mainHeatmapSpk
+	allSpk       []mainHeatmapSpk
+	identical    bool
+	// monoSingleSpk は会場全体のメインスピーカーが1台のとき true。
 	// 再生(speakerFeed)が (L+R)/2 を送るため、左右別々の音ではパワーが 1/2 になる(同じ音はそのまま)。
 	monoSingleSpk bool
 }
@@ -99,26 +142,176 @@ func (ctx *mainHeatmapContext) powerScale() float64 {
 	return 1.0
 }
 
+func (ctx *mainHeatmapContext) crossWeight(a, b *mainHeatmapSpk) float64 {
+	if ctx.identical {
+		return (a.wL + a.wR) * (b.wL + b.wR)
+	}
+	return a.wL*b.wL + a.wR*b.wR
+}
+
+func mainSpeakerWeights(idx, nMain int) (wL, wR float64) {
+	if nMain == 1 {
+		return 0.5, 0.5
+	}
+	if idx%2 == 0 {
+		return 1, 0
+	}
+	return 0, 1
+}
+
+func fillInputWeights(input string) (wL, wR float64) {
+	switch input {
+	case project.FillInputLeft:
+		return 1, 0
+	case project.FillInputRight:
+		return 0, 1
+	default: // "mono"
+		return 0.5, 0.5
+	}
+}
+
+func selfPowerWeight(wL, wR float64, identical bool) float64 {
+	if identical {
+		w := wL + wR
+		return w * w
+	}
+	return wL*wL + wR*wR
+}
+
+func makeMainHeatmapFillSpk(f project.Fill, identical bool) mainHeatmapSpk {
+	wL, wR := fillInputWeights(f.Input)
+	return mainHeatmapSpk{
+		s:              fillAsSpeaker(f),
+		aim:            spatial.SpeakerAim{YawDeg: f.AimYawDeg, TiltDeg: f.AimTiltDeg},
+		comp:           spatial.AirComp{},
+		ch:             -1,
+		isFill:         true,
+		wL:             wL,
+		wR:             wR,
+		wSelf:          selfPowerWeight(wL, wR, identical),
+		dir:            fillDirectivity(f),
+		hp:             dsp.NewLR4HighPass(sampleRate, f.LowCutHz),
+		linGain:        float64(float32(dsp.DbToLin(f.GainDb))),
+		extraDelaySamp: fillDelaySamples(f.DelayMs, sampleRate),
+	}
+}
+
 func prepareMainHeatmapBase(p project.Project, req MainHeatmapRequest) (venue.Preset, mainHeatmapContext, error) {
 	p = p.Clone()
 	p.Normalize()
+	pr, ok := venue.Get(p.Venue.Preset)
+	if !ok {
+		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown preset %q", p.Venue.Preset)
+	}
+	return prepareMainHeatmapBaseWithPreset(p, pr, req)
+}
 
+func prepareMainHeatmapBaseWithPreset(p project.Project, pr venue.Preset, req MainHeatmapRequest) (venue.Preset, mainHeatmapContext, error) {
 	if !isFinite(req.Hz) || req.Hz < MainHeatmapMinHz || req.Hz > MainHeatmapMaxHz {
 		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: main heatmap frequency out of range (%.0f..%.0f Hz): %v", MainHeatmapMinHz, MainHeatmapMaxHz, req.Hz)
 	}
 	if req.Signal != MainSignalUncorrelated && req.Signal != MainSignalIdentical {
 		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown main heatmap signal %q", req.Signal)
 	}
-	pr, ok := venue.Get(p.Venue.Preset)
-	if !ok {
-		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown preset %q", p.Venue.Preset)
+	switch req.Target {
+	case MainTargetAll, MainTargetMain, MainTargetFill:
+	default:
+		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown main heatmap target %q", req.Target)
 	}
+
 	nSpk := len(p.Venue.Speakers)
-	if req.SpeakerIndex < -1 || req.SpeakerIndex >= nSpk {
-		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speaker index out of range: %d (speakers=%d)", req.SpeakerIndex, nSpk)
+	nFill := len(p.Venue.Fills)
+	identical := req.Signal == MainSignalIdentical
+
+	// 全メイン(基準点 RefDb 計算用。ミュート・Solo に依らない)。
+	allSpk := make([]mainHeatmapSpk, nSpk)
+	for i, s := range p.Venue.Speakers {
+		wL, wR := mainSpeakerWeights(i, nSpk)
+		allSpk[i] = mainHeatmapSpk{
+			s:     s,
+			aim:   spatial.SpeakerAim{YawDeg: s.AimYawDeg, TiltDeg: s.AimTiltDeg},
+			comp:  airCompFor(p, pr, s),
+			ch:    i % 2,
+			wL:    wL,
+			wR:    wR,
+			wSelf: selfPowerWeight(wL, wR, identical),
+		}
 	}
-	if nSpk == 0 {
-		return pr, mainHeatmapContext{refDb: MainHeatmapMinDb, lz: p.Listener.Z}, nil
+
+	var sel []mainHeatmapSpk
+	hasFillInSel := false
+	fillIdx := -1
+	if req.FillIndex != nil {
+		fillIdx = *req.FillIndex
+		if fillIdx < -1 || fillIdx >= nFill {
+			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: fill index out of range: %d (fills=%d)", fillIdx, nFill)
+		}
+	}
+
+	switch req.Target {
+	case MainTargetAll:
+		if fillIdx >= 0 {
+			if req.SpeakerIndex >= 0 {
+				return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: cannot specify both speakerIndex=%d and fillIndex=%d", req.SpeakerIndex, fillIdx)
+			}
+			sel = []mainHeatmapSpk{makeMainHeatmapFillSpk(p.Venue.Fills[fillIdx], identical)}
+			hasFillInSel = true
+		} else {
+			if req.SpeakerIndex < -1 || req.SpeakerIndex >= nSpk {
+				return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speaker index out of range: %d (speakers=%d)", req.SpeakerIndex, nSpk)
+			}
+			if req.SpeakerIndex >= 0 {
+				sel = []mainHeatmapSpk{allSpk[req.SpeakerIndex]}
+			} else {
+				if mainAudible(p) {
+					sel = append(sel, allSpk...)
+				}
+				for _, f := range p.Venue.Fills {
+					if fillAudible(p.Venue, f) {
+						sel = append(sel, makeMainHeatmapFillSpk(f, identical))
+						hasFillInSel = true
+					}
+				}
+			}
+		}
+	case MainTargetMain:
+		if fillIdx >= 0 {
+			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: fillIndex=%d cannot be used with target=%q", fillIdx, req.Target)
+		}
+		if req.SpeakerIndex < -1 || req.SpeakerIndex >= nSpk {
+			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speaker index out of range: %d (speakers=%d)", req.SpeakerIndex, nSpk)
+		}
+		if req.SpeakerIndex >= 0 {
+			sel = []mainHeatmapSpk{allSpk[req.SpeakerIndex]}
+		} else {
+			sel = allSpk
+		}
+	case MainTargetFill:
+		if req.SpeakerIndex >= 0 {
+			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speakerIndex=%d cannot be used with target=%q", req.SpeakerIndex, req.Target)
+		}
+		if req.SpeakerIndex < -1 {
+			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speaker index out of range: %d (speakers=%d)", req.SpeakerIndex, nSpk)
+		}
+		if fillIdx >= 0 {
+			sel = []mainHeatmapSpk{makeMainHeatmapFillSpk(p.Venue.Fills[fillIdx], identical)}
+			hasFillInSel = true
+		} else {
+			for _, f := range p.Venue.Fills {
+				sel = append(sel, makeMainHeatmapFillSpk(f, identical))
+				hasFillInSel = true
+			}
+		}
+	}
+
+	// サブ有効時(サブミュート時も同じ)、メインとフィルを一緒に足す経路では再生と同様にメインへ LR4 高域通過を掛ける。
+	// allSpk(0 dB 基準)およびフィルを含まない経路は変更しない(従来とビット一致)。
+	if hasFillInSel && subsActive(p) {
+		for i := range sel {
+			if !sel[i].isFill {
+				sel[i].hp = dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz)
+			}
+		}
 	}
 
 	// 1/3 オクターブ帯域 [f*2^(-1/6), f*2^(+1/6)]。
@@ -126,30 +319,23 @@ func prepareMainHeatmapBase(p project.Project, req MainHeatmapRequest) (venue.Pr
 	fHi := req.Hz * thirdOctHalfRatio
 	bandW := fHi - fLo
 
-	allSpk := make([]mainHeatmapSpk, nSpk)
-	for i, s := range p.Venue.Speakers {
-		allSpk[i] = mainHeatmapSpk{
-			s:    s,
-			aim:  spatial.SpeakerAim{YawDeg: s.AimYawDeg, TiltDeg: s.AimTiltDeg},
-			comp: airCompFor(p, pr, s),
-			ch:   i % 2,
-		}
-	}
-
-	var sel []mainHeatmapSpk
-	if req.SpeakerIndex >= 0 {
-		sel = []mainHeatmapSpk{allSpk[req.SpeakerIndex]}
-	} else {
-		sel = allSpk
-	}
-
-	identical := req.Signal == MainSignalIdentical
 	hasCorrPair := false
-	for i := 0; i < len(sel) && !hasCorrPair; i++ {
-		for j := i + 1; j < len(sel); j++ {
-			if identical || sel[i].ch == sel[j].ch {
-				hasCorrPair = true
-				break
+	if hasFillInSel {
+		for i := 0; i < len(sel) && !hasCorrPair; i++ {
+			for j := i + 1; j < len(sel); j++ {
+				if identical || sel[i].wL*sel[j].wL+sel[i].wR*sel[j].wR != 0 {
+					hasCorrPair = true
+					break
+				}
+			}
+		}
+	} else {
+		for i := 0; i < len(sel) && !hasCorrPair; i++ {
+			for j := i + 1; j < len(sel); j++ {
+				if identical || sel[i].ch == sel[j].ch {
+					hasCorrPair = true
+					break
+				}
 			}
 		}
 	}
@@ -161,9 +347,11 @@ func prepareMainHeatmapBase(p project.Project, req MainHeatmapRequest) (venue.Pr
 		bandW:         bandW,
 		dir:           paDirectivityFor(p.Spatial),
 		hasCorrPair:   hasCorrPair,
+		hasFillInSel:  hasFillInSel,
 		rolloff:       p.Spatial.DistanceRolloff,
 		airScale:      p.Spatial.AirAbsorption,
 		lz:            p.Listener.Z,
+		refDb:         MainHeatmapMinDb,
 		sel:           sel,
 		allSpk:        allSpk,
 		identical:     identical,
@@ -172,36 +360,103 @@ func prepareMainHeatmapBase(p project.Project, req MainHeatmapRequest) (venue.Pr
 }
 
 func prepareMainHeatmap(p project.Project, req MainHeatmapRequest) (venue.Preset, mainHeatmapContext, error) {
-	pr, ctx, err := prepareMainHeatmapBase(p, req)
-	if err != nil || len(ctx.allSpk) == 0 {
+	p = p.Clone()
+	p.Normalize()
+	pr, ok := venue.Get(p.Venue.Preset)
+	if !ok {
+		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown preset %q", p.Venue.Preset)
+	}
+	return prepareMainHeatmapWithPreset(p, pr, req)
+}
+
+func prepareMainHeatmapWithPreset(p project.Project, pr venue.Preset, req MainHeatmapRequest) (venue.Preset, mainHeatmapContext, error) {
+	pr, ctx, err := prepareMainHeatmapBaseWithPreset(p, pr, req)
+	if err != nil {
 		return pr, ctx, err
 	}
-	model := spatial.NewDirectBandModel(sampleRate, ctx.hz, ctx.dir, 0)
-	ws := model.NewWorkspace()
-	freqs := model.BandFreqs()
-	ctx.model = model
-	ctx.bandFreqs = freqs
-	if len(freqs) > 0 {
-		ctx.f0Q = freqs[0]
-		if len(freqs) > 1 {
-			ctx.dfQ = freqs[1] - freqs[0]
+	if len(ctx.allSpk) == 0 && len(ctx.sel) == 0 {
+		return pr, ctx, nil
+	}
+
+	hasMainNeed := len(ctx.allSpk) > 0
+	if !hasMainNeed {
+		for i := range ctx.sel {
+			if !ctx.sel[i].isFill {
+				hasMainNeed = true
+				break
+			}
+		}
+	}
+	if hasMainNeed {
+		model := spatial.NewDirectBandModel(sampleRate, ctx.hz, ctx.dir, 0)
+		ctx.model = model
+		ctx.bandFreqs = model.BandFreqs()
+	}
+
+	if ctx.hasFillInSel {
+		dirIdxMap := make(map[fillDirKey]int)
+		for i := range ctx.sel {
+			sp := &ctx.sel[i]
+			if !sp.isFill {
+				continue
+			}
+			key := fillDirKey{horizDeg: sp.dir.HorizDeg, vertDeg: sp.dir.VertDeg}
+			idx, ok := dirIdxMap[key]
+			if !ok {
+				fm := spatial.NewDirectBandModel(sampleRate, ctx.hz, sp.dir, 0)
+				idx = len(ctx.fillModels)
+				ctx.fillModels = append(ctx.fillModels, fm)
+				dirIdxMap[key] = idx
+				if len(ctx.bandFreqs) == 0 {
+					ctx.bandFreqs = fm.BandFreqs()
+				}
+			}
+			sp.dirIdx = idx
+			resp := make([]complex128, len(ctx.bandFreqs))
+			for q, fq := range ctx.bandFreqs {
+				resp[q] = sp.hp.FreqResp(sampleRate, fq)
+			}
+			sp.hpResp = resp
+		}
+		for i := range ctx.sel {
+			sp := &ctx.sel[i]
+			if sp.isFill || sp.hp == nil {
+				continue
+			}
+			resp := make([]complex128, len(ctx.bandFreqs))
+			for q, fq := range ctx.bandFreqs {
+				resp[q] = sp.hp.FreqResp(sampleRate, fq)
+			}
+			sp.hpResp = resp
 		}
 	}
 
-	// 基準点(fohReference の x, y と高さ listener.z)での全台無相関パワー(Σ g_i²)。
-	// 全体が1台のとき再生は (L+R)/2 を送るので 1/2 を掛ける。Signal・SpeakerIndex に依らず同じ基準になる。
-	refPt := fohReference(pr)
-	refPow := 0.0
-	for i := range ctx.allSpk {
-		sp := &ctx.allSpk[i]
-		_, _, dist := spatial.Direction(refPt[0], refPt[1], ctx.lz, 0, sp.s.X, sp.s.Y, sp.s.Z)
-		hDeg, vDeg := spatial.SpeakerLocalAngles(sp.s.X, sp.s.Y, sp.s.Z, sp.aim, refPt[0], refPt[1], ctx.lz)
-		refPow += model.GainBandPower(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, ws)
+	if len(ctx.bandFreqs) > 0 {
+		ctx.f0Q = ctx.bandFreqs[0]
+		if len(ctx.bandFreqs) > 1 {
+			ctx.dfQ = ctx.bandFreqs[1] - ctx.bandFreqs[0]
+		}
 	}
-	if ctx.monoSingleSpk {
-		refPow *= 0.5
+
+	// 基準点(fohReference の x, y と高さ listener.z)でのメイン全台無相関パワー(Σ g_i²)。
+	// 全体が1台のとき再生は (L+R)/2 を送るので 1/2 を掛ける。Signal・SpeakerIndex・Target・ミュート・フィルに依らない。
+	if len(ctx.allSpk) > 0 {
+		ws := ctx.model.NewWorkspace()
+		refPt := fohReference(pr)
+		refPow := 0.0
+		for i := range ctx.allSpk {
+			sp := &ctx.allSpk[i]
+			_, _, dist := spatial.Direction(refPt[0], refPt[1], ctx.lz, 0, sp.s.X, sp.s.Y, sp.s.Z)
+			hDeg, vDeg := spatial.SpeakerLocalAngles(sp.s.X, sp.s.Y, sp.s.Z, sp.aim, refPt[0], refPt[1], ctx.lz)
+			refPow += ctx.model.GainBandPower(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, ws)
+		}
+		if ctx.monoSingleSpk {
+			refPow *= 0.5
+		}
+		ctx.refDb = powerToDbFloored(refPow, MainHeatmapMinDb)
+	} else {
+		ctx.refDb = MainHeatmapMinDb
 	}
-	ctx.refDb = powerToDbFloored(refPow, MainHeatmapMinDb)
 	return pr, ctx, nil
 }
 
@@ -212,7 +467,12 @@ func (ctx *mainHeatmapContext) firBandSpectrum(x, y, z float64, sp *mainHeatmapS
 	_, _, dist = spatial.Direction(x, y, z, 0, sp.s.X, sp.s.Y, sp.s.Z)
 	hDeg, vDeg := spatial.SpeakerLocalAngles(sp.s.X, sp.s.Y, sp.s.Z, sp.aim, x, y, z)
 	gd := spatial.Gain(dist, ctx.rolloff)
-	filt := spatial.CombineFIRsWithRolloff(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, ctx.dir, sampleRate)
+	dir := ctx.dir
+	if sp.isFill {
+		dir = sp.dir
+		gd *= sp.linGain
+	}
+	filt := spatial.CombineFIRsWithRolloff(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, dir, sampleRate)
 	nBand := kHi - kLo + 1
 	if filt == nil {
 		if dst != nil {
@@ -244,10 +504,15 @@ func (ctx *mainHeatmapContext) firBandSpectrum(x, y, z float64, sp *mainHeatmapS
 }
 
 // finalizePowers は無相関パワー和 sumSq と相関交差項 cross からレベルと干渉(dB)を返す。
+// フィルを含まない既存経路用(従来とビット一致)。
 func (ctx *mainHeatmapContext) finalizePowers(sumSq, cross float64) (levelDb, interfDb float64) {
 	scale := ctx.powerScale()
 	sumSq *= scale
 	pow := sumSq + cross*scale
+	return ctx.finalizeScaledPowers(sumSq, pow)
+}
+
+func (ctx *mainHeatmapContext) finalizeScaledPowers(sumSq, pow float64) (levelDb, interfDb float64) {
 	if math.IsNaN(pow) || math.IsInf(pow, 0) || pow < 0 {
 		pow = 0
 	}
@@ -300,6 +565,40 @@ func uniformBandCrossPower(ra, rb []float64, f0, df, dt float64) float64 {
 	return 2 * normSinc(df*dt) * sum / float64(n)
 }
 
+// uniformBandCrossPowerComplex は複素応答 ca, cb(LR4 高域通過の位相を含む)について
+// 2 * avg_q( Re( ca[q] * conj(cb[q]) * e^{-j 2π f_q dt} ) ) * sinc(df * dt) を求める。
+func uniformBandCrossPowerComplex(ca, cb []complex128, f0, df, dt float64) float64 {
+	n := len(ca)
+	if n == 0 {
+		return 0
+	}
+	if dt == 0 {
+		sum := 0.0
+		for q := 0; q < n; q++ {
+			ar, ai := real(ca[q]), imag(ca[q])
+			br, bi := real(cb[q]), imag(cb[q])
+			sum += ar*br + ai*bi
+		}
+		return 2 * sum / float64(n)
+	}
+	twoPiDt := 2 * math.Pi * dt
+	ds, dc := math.Sincos(twoPiDt * df)
+	ps, pc := math.Sincos(twoPiDt * f0)
+	sum := 0.0
+	for q := 0; q < n; q++ {
+		ar, ai := real(ca[q]), imag(ca[q])
+		br, bi := real(cb[q]), imag(cb[q])
+		// Re((ar+j ai)(br-j bi)(pc-j ps)) = (ar*br+ai*bi)*pc + (ai*br-ar*bi)*ps
+		u := ar*br + ai*bi
+		v := ai*br - ar*bi
+		sum += u*pc + v*ps
+		npc := pc*dc - ps*ds
+		ps = ps*dc + pc*ds
+		pc = npc
+	}
+	return 2 * normSinc(df*dt) * sum / float64(n)
+}
+
 func normSinc(x float64) float64 {
 	if math.Abs(x) < 1e-12 {
 		return 1.0
@@ -308,49 +607,178 @@ func normSinc(x float64) float64 {
 	return math.Sin(px) / px
 }
 
-func (ctx *mainHeatmapContext) evalPoint(x, y, z float64, taus []float64, resps [][]float64, ws *spatial.DirectBandWorkspace) (levelDb, interfDb float64) {
+type mainHeatmapWorkerBufs struct {
+	taus    []float64
+	resps   [][]float64
+	cResps  [][]complex128
+	dstReal []float64
+	ws      *spatial.DirectBandWorkspace
+	fillWS  []*spatial.DirectBandWorkspace
+}
+
+func (ctx *mainHeatmapContext) newWorkerBufs() mainHeatmapWorkerBufs {
+	b := mainHeatmapWorkerBufs{
+		taus: make([]float64, len(ctx.sel)),
+	}
+	if ctx.model != nil {
+		b.ws = ctx.model.NewWorkspace()
+	}
+	if ctx.hasFillInSel {
+		b.dstReal = make([]float64, len(ctx.bandFreqs))
+		if len(ctx.fillModels) > 0 {
+			b.fillWS = make([]*spatial.DirectBandWorkspace, len(ctx.fillModels))
+			for i, fm := range ctx.fillModels {
+				b.fillWS[i] = fm.NewWorkspace()
+			}
+		}
+		if ctx.hasCorrPair {
+			nQ := len(ctx.bandFreqs)
+			b.cResps = make([][]complex128, len(ctx.sel))
+			for i := range b.cResps {
+				b.cResps[i] = make([]complex128, nQ)
+			}
+		}
+	} else if ctx.hasCorrPair {
+		nQ := len(ctx.bandFreqs)
+		b.resps = make([][]float64, len(ctx.sel))
+		for i := range b.resps {
+			b.resps[i] = make([]float64, nQ)
+		}
+	}
+	return b
+}
+
+func (ctx *mainHeatmapContext) evalPointPowers(x, y, z float64, b *mainHeatmapWorkerBufs) (pow, sumSq float64) {
 	nSel := len(ctx.sel)
 	if nSel == 0 {
-		return MainHeatmapMinDb, 0
+		return 0, 0
 	}
 	invSR := 1.0 / float64(sampleRate)
-	sumSq := 0.0
 	useResp := ctx.hasCorrPair
+	if !ctx.hasFillInSel {
+		for i := 0; i < nSel; i++ {
+			sp := &ctx.sel[i]
+			_, _, dist := spatial.Direction(x, y, z, 0, sp.s.X, sp.s.Y, sp.s.Z)
+			hDeg, vDeg := spatial.SpeakerLocalAngles(sp.s.X, sp.s.Y, sp.s.Z, sp.aim, x, y, z)
+			gd := spatial.Gain(dist, ctx.rolloff)
+			var dst []float64
+			if useResp {
+				dst = b.resps[i]
+			}
+			fp := ctx.model.FilterBandResp(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, b.ws, dst)
+			if useResp {
+				for q := range dst {
+					dst[q] *= gd
+				}
+			}
+			p := gd * gd * fp
+			if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
+				p = 0
+			}
+			sumSq += p
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			b.taus[i] = float64(dSamp) * invSR
+		}
+		cross := 0.0
+		if useResp {
+			for i := 0; i < nSel; i++ {
+				ti, ci, ri := b.taus[i], ctx.sel[i].ch, b.resps[i]
+				for j := i + 1; j < nSel; j++ {
+					if !ctx.identical && ci != ctx.sel[j].ch {
+						continue
+					}
+					cross += uniformBandCrossPower(ri, b.resps[j], ctx.f0Q, ctx.dfQ, ti-b.taus[j])
+				}
+			}
+		}
+		scale := ctx.powerScale()
+		sumSq *= scale
+		return sumSq + cross*scale, sumSq
+	}
+
+	// フィルを含む経路: 入力重み(mono は L/R 各 1/2)・LR4 複素応答・整数サンプル遅延を反映。
 	for i := 0; i < nSel; i++ {
 		sp := &ctx.sel[i]
 		_, _, dist := spatial.Direction(x, y, z, 0, sp.s.X, sp.s.Y, sp.s.Z)
 		hDeg, vDeg := spatial.SpeakerLocalAngles(sp.s.X, sp.s.Y, sp.s.Z, sp.aim, x, y, z)
 		gd := spatial.Gain(dist, ctx.rolloff)
-		var dst []float64
-		if useResp {
-			dst = resps[i]
-		}
-		fp := ctx.model.FilterBandResp(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, ws, dst)
-		if useResp {
-			for q := range dst {
-				dst[q] *= gd
+		var p float64
+		if sp.isFill {
+			gd *= sp.linGain
+			fm := ctx.fillModels[sp.dirIdx]
+			fm.FilterBandResp(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, b.fillWS[sp.dirIdx], b.dstReal)
+			nQ := len(b.dstReal)
+			for q := 0; q < nQ; q++ {
+				cv := complex(b.dstReal[q]*gd, 0) * sp.hpResp[q]
+				if useResp {
+					b.cResps[i][q] = cv
+				}
+				re, im := real(cv), imag(cv)
+				p += re*re + im*im
 			}
+			if nQ > 0 {
+				p /= float64(nQ)
+			}
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, sp.dir))
+			b.taus[i] = float64(dSamp+sp.extraDelaySamp) * invSR
+		} else {
+			var dst []float64
+			if sp.hp != nil || useResp {
+				dst = b.dstReal
+			}
+			fp := ctx.model.FilterBandResp(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, b.ws, dst)
+			if sp.hp != nil {
+				nQ := len(b.dstReal)
+				for q := 0; q < nQ; q++ {
+					cv := complex(b.dstReal[q]*gd, 0) * sp.hpResp[q]
+					if useResp {
+						b.cResps[i][q] = cv
+					}
+					re, im := real(cv), imag(cv)
+					p += re*re + im*im
+				}
+				if nQ > 0 {
+					p /= float64(nQ)
+				}
+			} else {
+				if useResp {
+					cr := b.cResps[i]
+					for q, v := range dst {
+						cr[q] = complex(v*gd, 0)
+					}
+				}
+				p = gd * gd * fp
+			}
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			b.taus[i] = float64(dSamp) * invSR
 		}
-		p := gd * gd * fp
 		if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
 			p = 0
 		}
-		sumSq += p
-		taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+		sumSq += sp.wSelf * p
 	}
 	cross := 0.0
 	if useResp {
 		for i := 0; i < nSel; i++ {
-			ti, ci, ri := taus[i], ctx.sel[i].ch, resps[i]
+			ti, ci := b.taus[i], b.cResps[i]
 			for j := i + 1; j < nSel; j++ {
-				if !ctx.identical && ci != ctx.sel[j].ch {
+				cw := ctx.crossWeight(&ctx.sel[i], &ctx.sel[j])
+				if cw == 0 {
 					continue
 				}
-				cross += uniformBandCrossPower(ri, resps[j], ctx.f0Q, ctx.dfQ, ti-taus[j])
+				cross += cw * uniformBandCrossPowerComplex(ci, b.cResps[j], ctx.f0Q, ctx.dfQ, ti-b.taus[j])
 			}
 		}
 	}
-	return ctx.finalizePowers(sumSq, cross)
+	return sumSq + cross, sumSq
+}
+
+func (ctx *mainHeatmapContext) evalPoint(x, y, z float64, b *mainHeatmapWorkerBufs) (levelDb, interfDb float64) {
+	if len(ctx.sel) == 0 {
+		return MainHeatmapMinDb, 0
+	}
+	pow, sumSq := ctx.evalPointPowers(x, y, z, b)
+	return ctx.finalizeScaledPowers(sumSq, pow)
 }
 
 func mainSeatBandBins(sr, nFFT int, hz float64) (kLo, kHi int, f0, df float64) {
@@ -379,9 +807,10 @@ func mainSeatBandBins(sr, nFFT int, hz float64) (kLo, kHi int, f0, df float64) {
 	return kLo, kHi, float64(kLo) * df, df
 }
 
-// MainSeatLevelFor はリスナー位置(p.Listener.X, Y, Z)でメインPA直接音のレベルと干渉を直接計算する。
-// 各スピーカーについて再生(NewDirectStream)と同じ CombineFIRsWithRolloff で FIR を作り、
-// 1/3 オクターブ帯域内の零位相応答スペクトルからパワーと干渉を求める(FIR を使わない条件の分岐も再生と同じ)。
+// MainSeatLevelFor はリスナー位置(p.Listener.X, Y, Z)で直接音のレベルと干渉を直接計算する。
+// 各スピーカー・フィルについて再生(NewDirectStream)と同じ CombineFIRsWithRolloff で FIR を作り、
+// 1/3 オクターブ帯域内の応答スペクトル(フィルは LR4 高域通過の複素応答・ゲイン・整数サンプル遅延を含む)から
+// パワーと干渉を求める(FIR を使わない条件の分岐も再生と同じ)。
 // req.Cols / req.Rows は使わず検証もしない。
 func MainSeatLevelFor(p project.Project, req MainHeatmapRequest) (MainSeatLevel, error) {
 	if !isFinite(p.Listener.X) || !isFinite(p.Listener.Y) || !isFinite(p.Listener.Z) {
@@ -391,66 +820,151 @@ func MainSeatLevelFor(p project.Project, req MainHeatmapRequest) (MainSeatLevel,
 	if err != nil {
 		return MainSeatLevel{}, err
 	}
+
+	w8 := mainSeatFFTPool.Get().(*mainSeatFFTWork)
+	defer mainSeatFFTPool.Put(w8)
+	fft, buf := w8.fft, w8.buf
+	kLo, kHi, f0, df := mainSeatBandBins(sampleRate, mainSeatFFTSize, ctx.hz)
+	nBand := kHi - kLo + 1
+
+	refDb := MainHeatmapMinDb
+	if len(ctx.allSpk) > 0 {
+		refPt := fohReference(pr)
+		refPow := 0.0
+		for i := range ctx.allSpk {
+			pRef, _ := ctx.firBandSpectrum(refPt[0], refPt[1], ctx.lz, &ctx.allSpk[i], fft, buf, kLo, kHi, nil)
+			refPow += pRef
+		}
+		if ctx.monoSingleSpk {
+			refPow *= 0.5
+		}
+		refDb = powerToDbFloored(refPow, MainHeatmapMinDb)
+	}
+
 	if len(ctx.sel) == 0 {
 		return MainSeatLevel{
 			LevelDb:        MainHeatmapMinDb,
 			InterferenceDb: 0,
-			RefDb:          MainHeatmapMinDb,
+			RefDb:          refDb,
 		}, nil
 	}
 
-	fft := fourier.NewFFT(mainSeatFFTSize)
-	buf := make([]float64, mainSeatFFTSize)
-	kLo, kHi, f0, df := mainSeatBandBins(sampleRate, mainSeatFFTSize, ctx.hz)
-	nBand := kHi - kLo + 1
-
-	refPt := fohReference(pr)
-	refPow := 0.0
-	for i := range ctx.allSpk {
-		pRef, _ := ctx.firBandSpectrum(refPt[0], refPt[1], ctx.lz, &ctx.allSpk[i], fft, buf, kLo, kHi, nil)
-		refPow += pRef
+	if ctx.hasFillInSel {
+		w32 := fillSeatFFTPool.Get().(*mainSeatFFTWork)
+		defer fillSeatFFTPool.Put(w32)
+		fft, buf = w32.fft, w32.buf
+		kLo, kHi, f0, df = mainSeatBandBins(sampleRate, mainSeatFillFFTSize, ctx.hz)
+		nBand = kHi - kLo + 1
 	}
-	if ctx.monoSingleSpk {
-		refPow *= 0.5
-	}
-	refDb := powerToDbFloored(refPow, MainHeatmapMinDb)
 
 	invSR := 1.0 / float64(sampleRate)
 	nSel := len(ctx.sel)
 	taus := make([]float64, nSel)
-	var resps [][]float64
+
+	if !ctx.hasFillInSel {
+		var resps [][]float64
+		if ctx.hasCorrPair {
+			resps = make([][]float64, nSel)
+			for i := range resps {
+				resps[i] = make([]float64, nBand)
+			}
+		}
+		sumSq := 0.0
+		for i := 0; i < nSel; i++ {
+			var dst []float64
+			if ctx.hasCorrPair {
+				dst = resps[i]
+			}
+			pSpk, dist := ctx.firBandSpectrum(p.Listener.X, p.Listener.Y, ctx.lz, &ctx.sel[i], fft, buf, kLo, kHi, dst)
+			if pSpk < 0 || math.IsNaN(pSpk) || math.IsInf(pSpk, 0) {
+				pSpk = 0
+			}
+			sumSq += pSpk
+			taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+		}
+		cross := 0.0
+		if ctx.hasCorrPair {
+			for i := 0; i < nSel; i++ {
+				ti, ci, ri := taus[i], ctx.sel[i].ch, resps[i]
+				for j := i + 1; j < nSel; j++ {
+					if !ctx.identical && ci != ctx.sel[j].ch {
+						continue
+					}
+					cross += uniformBandCrossPower(ri, resps[j], f0, df, ti-taus[j])
+				}
+			}
+		}
+		lv, itf := ctx.finalizePowers(sumSq, cross)
+		return MainSeatLevel{
+			LevelDb:        lv,
+			InterferenceDb: itf,
+			RefDb:          refDb,
+		}, nil
+	}
+
+	// フィルを含む経路。
+	dstReal := make([]float64, nBand)
+	var cResps [][]complex128
 	if ctx.hasCorrPair {
-		resps = make([][]float64, nSel)
-		for i := range resps {
-			resps[i] = make([]float64, nBand)
+		cResps = make([][]complex128, nSel)
+		for i := range cResps {
+			cResps[i] = make([]complex128, nBand)
 		}
 	}
 	sumSq := 0.0
 	for i := 0; i < nSel; i++ {
+		sp := &ctx.sel[i]
 		var dst []float64
-		if ctx.hasCorrPair {
-			dst = resps[i]
+		if sp.isFill || sp.hp != nil || ctx.hasCorrPair {
+			dst = dstReal
 		}
-		pSpk, dist := ctx.firBandSpectrum(p.Listener.X, p.Listener.Y, ctx.lz, &ctx.sel[i], fft, buf, kLo, kHi, dst)
+		pSpk, dist := ctx.firBandSpectrum(p.Listener.X, p.Listener.Y, ctx.lz, sp, fft, buf, kLo, kHi, dst)
+		if sp.isFill || sp.hp != nil {
+			p := 0.0
+			for q := 0; q < nBand; q++ {
+				cv := complex(dstReal[q], 0) * sp.hp.FreqResp(sampleRate, f0+float64(q)*df)
+				if ctx.hasCorrPair {
+					cResps[i][q] = cv
+				}
+				re, im := real(cv), imag(cv)
+				p += re*re + im*im
+			}
+			pSpk = p / float64(nBand)
+			dir := ctx.dir
+			if sp.isFill {
+				dir = sp.dir
+			}
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, dir))
+			taus[i] = float64(dSamp+sp.extraDelaySamp) * invSR
+		} else {
+			if ctx.hasCorrPair {
+				cr := cResps[i]
+				for q := 0; q < nBand; q++ {
+					cr[q] = complex(dstReal[q], 0)
+				}
+			}
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			taus[i] = float64(dSamp) * invSR
+		}
 		if pSpk < 0 || math.IsNaN(pSpk) || math.IsInf(pSpk, 0) {
 			pSpk = 0
 		}
-		sumSq += pSpk
-		taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+		sumSq += sp.wSelf * pSpk
 	}
 	cross := 0.0
 	if ctx.hasCorrPair {
 		for i := 0; i < nSel; i++ {
-			ti, ci, ri := taus[i], ctx.sel[i].ch, resps[i]
+			ti, ci := taus[i], cResps[i]
 			for j := i + 1; j < nSel; j++ {
-				if !ctx.identical && ci != ctx.sel[j].ch {
+				cw := ctx.crossWeight(&ctx.sel[i], &ctx.sel[j])
+				if cw == 0 {
 					continue
 				}
-				cross += uniformBandCrossPower(ri, resps[j], f0, df, ti-taus[j])
+				cross += cw * uniformBandCrossPowerComplex(ci, cResps[j], f0, df, ti-taus[j])
 			}
 		}
 	}
-	lv, itf := ctx.finalizePowers(sumSq, cross)
+	lv, itf := ctx.finalizeScaledPowers(sumSq, sumSq+cross)
 	return MainSeatLevel{
 		LevelDb:        lv,
 		InterferenceDb: itf,
@@ -472,9 +986,9 @@ func powerToDbFloored(p, floorDb float64) float64 {
 	return db
 }
 
-// MainHeatmapFor はプロジェクト p を複製・正規化し、メインPA直接音の分布と干渉分布を計算する。
+// MainHeatmapFor はプロジェクト p を複製・正規化し、メインPA・フィル直接音の分布と干渉分布を計算する。
 // 再生側(NewDirectStream)と同じ距離減衰・空気吸収・FOH補正・PA指向性・窓関数法FIRの応答・
-// 伝搬遅延(整数サンプル)とチャンネル割り当て(speakerFeed)を使う(HRIR は除く)。
+// 伝搬遅延(整数サンプル)とチャンネル割り当て(speakerFeed)、フィルの入力重み・LR4高域通過・ゲイン・遅延を使う(HRIR は除く)。
 func MainHeatmapFor(p project.Project, req MainHeatmapRequest) (MainHeatmap, error) {
 	return mainHeatmapForWithWorkers(p, req, runtime.GOMAXPROCS(0))
 }
@@ -502,7 +1016,7 @@ func mainHeatmapForWithWorkers(p project.Project, req MainHeatmapRequest, worker
 		return MainHeatmap{
 			LevelDb:        level,
 			InterferenceDb: interf,
-			RefDb:          MainHeatmapMinDb,
+			RefDb:          ctx.refDb,
 			Cols:           req.Cols,
 			Rows:           req.Rows,
 			Hz:             req.Hz,
@@ -537,31 +1051,18 @@ func mainHeatmapForWithWorkers(p project.Project, req MainHeatmapRequest, worker
 		workers = req.Rows
 	}
 
-	makeWorkerBufs := func() (taus []float64, resps [][]float64, ws *spatial.DirectBandWorkspace) {
-		taus = make([]float64, len(ctx.sel))
-		if ctx.hasCorrPair {
-			nQ := len(ctx.bandFreqs)
-			resps = make([][]float64, len(ctx.sel))
-			for i := range resps {
-				resps[i] = make([]float64, nQ)
-			}
-		}
-		ws = ctx.model.NewWorkspace()
-		return taus, resps, ws
-	}
-
-	evalRow := func(r int, taus []float64, resps [][]float64, ws *spatial.DirectBandWorkspace) {
+	evalRow := func(r int, b *mainHeatmapWorkerBufs) {
 		y := ys[r]
 		rowOff := r * req.Cols
 		for c, x := range xs {
-			level[rowOff+c], interf[rowOff+c] = ctx.evalPoint(x, y, ctx.lz, taus, resps, ws)
+			level[rowOff+c], interf[rowOff+c] = ctx.evalPoint(x, y, ctx.lz, b)
 		}
 	}
 
 	if workers == 1 {
-		taus, resps, ws := makeWorkerBufs()
+		b := ctx.newWorkerBufs()
 		for r := 0; r < req.Rows; r++ {
-			evalRow(r, taus, resps, ws)
+			evalRow(r, &b)
 		}
 	} else {
 		var wg sync.WaitGroup
@@ -570,9 +1071,9 @@ func mainHeatmapForWithWorkers(p project.Project, req MainHeatmapRequest, worker
 			w := w
 			go func() {
 				defer wg.Done()
-				taus, resps, ws := makeWorkerBufs()
+				b := ctx.newWorkerBufs()
 				for r := w; r < req.Rows; r += workers {
-					evalRow(r, taus, resps, ws)
+					evalRow(r, &b)
 				}
 			}()
 		}

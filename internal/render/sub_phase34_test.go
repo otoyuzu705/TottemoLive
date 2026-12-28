@@ -168,8 +168,8 @@ func TestSubPhysicalChunkPreviewAndWindow(t *testing.T) {
 			yy += f * f
 		}
 	}
-	if resid := 1 - xy*xy/(xx*yy); resid > 5e-3 {
-		t.Errorf("sub-physical preview window residual %.2e > 5e-3", resid)
+	if resid := 1 - xy*xy/(xx*yy); resid > 1e-9 {
+		t.Errorf("sub-physical preview window residual %.2e > 1e-9", resid)
 	}
 }
 
