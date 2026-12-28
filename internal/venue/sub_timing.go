@@ -52,6 +52,7 @@ type SubTiming struct {
 	ProposedCommonMs float64         `json:"proposedCommonMs"`
 	Capped           bool            `json:"capped"`
 	Guarded          string          `json:"guarded"`
+	CurrentCancelled bool            `json:"currentCancelled"`
 }
 
 type pathSum struct {
@@ -397,12 +398,13 @@ func SubTimingFor(p project.Project) (SubTiming, error) {
 	phaseDiffDeg := 0.0
 	dropDb := 0.0
 	guarded := propGuard
-	if guarded == "" {
+	currentCancelled := false
+	if len(p.Venue.Speakers) > 0 && len(p.Venue.Subs) > 0 {
 		omega := 2 * math.Pi * fc / float64(sr)
 		main := sumMainDirectPath(p.Venue.Speakers, ref, sr, omega, rolloff)
 		sub := sumSubDirectPathUnits(params.Subs, ref, sr, omega, rolloff)
 		if isCancelled(main) || isCancelled(sub) {
-			guarded = SubGuardCancelled
+			currentCancelled = true
 		} else {
 			diffRad := wrapPi(math.Atan2(sub.im, sub.re) - math.Atan2(main.im, main.re))
 			phaseDiffDeg = diffRad * 180.0 / math.Pi
@@ -426,6 +428,7 @@ func SubTimingFor(p project.Project) (SubTiming, error) {
 		ProposedCommonMs: proposedMs,
 		Capped:           capped,
 		Guarded:          guarded,
+		CurrentCancelled: currentCancelled,
 	}, nil
 }
 

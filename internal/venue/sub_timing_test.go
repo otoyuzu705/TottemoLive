@@ -685,3 +685,171 @@ func TestSubTimingMatchesSubModelParamsAndEdgeCases(t *testing.T) {
 		t.Errorf("unexpected pairs: %+v", tPair.Pairs)
 	}
 }
+
+func TestSubTimingCurrentCancelledSeparatedFromGuarded(t *testing.T) {
+	// 1. アリーナのカーディオイド配置で全台 subDelayMs=0、alignment=foh、90 Hz のとき:
+	//    - 再計算は前後差(位置差 1.2 m)を保つため相殺しない -> Guarded == ""
+	//    - 現在の設定は auto FOH 遅延で前後が同時到達・逆相となり相殺する -> CurrentCancelled == true, PhaseDiffDeg/DropDb == 0
+	//    - AlignSubArray は成功して Drop < 0.4 dB
+	p, _, _ := newVenueCardioid(t, "arena")
+	p.Sub.Alignment = project.SubAlignFOH
+	p.Sub.CrossoverHz = 90
+	for i := range p.Venue.Subs {
+		p.Venue.Subs[i].SubDelayMs = 0
+	}
+
+	timing, err := SubTimingFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if timing.Guarded != "" {
+		t.Fatalf("guarded = %q, want empty", timing.Guarded)
+	}
+	if !timing.CurrentCancelled {
+		t.Fatalf("currentCancelled = false, want true")
+	}
+	if timing.PhaseDiffDeg != 0 || timing.DropDb != 0 {
+		t.Errorf("cancelled current values should be 0: phase=%v drop=%v", timing.PhaseDiffDeg, timing.DropDb)
+	}
+
+	aligned, alignedTiming, err := AlignSubArray(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alignedTiming.Guarded != "" {
+		t.Fatalf("AlignSubArray guarded = %q, want empty", alignedTiming.Guarded)
+	}
+	if alignedTiming.CurrentCancelled {
+		t.Fatalf("AlignSubArray currentCancelled = true, want false")
+	}
+	if alignedTiming.DropDb >= 0.4 {
+		t.Errorf("AlignSubArray dropDb = %.4f dB, want < 0.4 dB", alignedTiming.DropDb)
+	}
+	if aligned.Sub.Alignment != project.SubAlignManual {
+		t.Errorf("aligned alignment = %q, want manual", aligned.Sub.Alignment)
+	}
+
+	// 2. メインなし / サブなし では CurrentCancelled == false
+	pNoMains := p.Clone()
+	pNoMains.Venue.Speakers = nil
+	tNoMains, err := SubTimingFor(pNoMains)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tNoMains.Guarded != SubGuardNoMains || tNoMains.CurrentCancelled {
+		t.Errorf("no-mains: guarded=%q currentCancelled=%v, want %q/false", tNoMains.Guarded, tNoMains.CurrentCancelled, SubGuardNoMains)
+	}
+
+	pNoSubs := p.Clone()
+	pNoSubs.Venue.Subs = nil
+	tNoSubs, err := SubTimingFor(pNoSubs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tNoSubs.Guarded != SubGuardNoSubs || tNoSubs.CurrentCancelled {
+		t.Errorf("no-subs: guarded=%q currentCancelled=%v, want %q/false", tNoSubs.Guarded, tNoSubs.CurrentCancelled, SubGuardNoSubs)
+	}
+
+	// 3. Guarded(cancelled) でも現在の設定が打ち消し合わないなら現在値を計算する(例: classic では極性反転が無効)
+	pClassicCancelled := p.Clone()
+	pClassicCancelled.Sub.Model = project.SubModelClassic
+	pClassicCancelled.Venue.Subs = []project.Speaker{
+		{ID: "F", X: 0, Y: 0, Z: 0.5, SubDelayMs: 0, SubPolarity: project.SubPolarityNormal},
+		{ID: "R", X: 0, Y: 0, Z: 0.5, SubDelayMs: 0, SubPolarity: project.SubPolarityInverted},
+	}
+	tClassic, err := SubTimingFor(pClassicCancelled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tClassic.Guarded != SubGuardCancelled {
+		t.Errorf("classic guarded = %q, want %q", tClassic.Guarded, SubGuardCancelled)
+	}
+	if tClassic.CurrentCancelled {
+		t.Errorf("classic currentCancelled = true, want false (polarity ignored in classic)")
+	}
+}
+
+// directMainPlusSubLevelDb は 90 Hz の直接音のみについて、メインとサブの合成音圧レベル(dB)を返す。
+// 振幅・位相の扱いは実際の再生経路(internal/render/direct.go, internal/dsp/filters.go)に合わせる:
+//   - 左右同一の単位正弦波 bus[0] = bus[1] = x を入力と仮定する
+//   - メイン: speakerFeed は 2 本以上のとき bus[i%2] = x (1 本のときは (L+R)/2 = x)。
+//     LR4 ハイパス(2次 Butterworth 2段)の fc での伝達関数は H_HP4(fc) = (j/√2)^2 = -0.5
+//   - サブ: mono = bus[0] + bus[1] = 2x。
+//     LR4 ローパス(2次 Butterworth 2段)の fc での伝達関数は H_LP4(fc) = (-j/√2)^2 = -0.5。
+//     さらに direct.go の subG = DbToLin(p.Sub.LevelDb) / len(subs) で台数割りするため、
+//     1台あたりのクロスオーバー後ゲインは 2 * (-0.5) * DbToLin(p.Sub.LevelDb) / len(subs) = -DbToLin(p.Sub.LevelDb) / len(subs)
+//     (p.Sub.LevelDb は project.New() の既定値 3 dB をそのまま使う)
+//   - HRIR・空気吸収・指向性・反射・定在波は含めない(直接音のみ)
+func directMainPlusSubLevelDb(p project.Project, pos [3]float64, hz float64, sr int) float64 {
+	omega := 2 * math.Pi * hz / float64(sr)
+	rolloff := p.Spatial.DistanceRolloff
+	var re, im float64
+
+	// メイン: LR4 HP at fc -> -0.5
+	const mainXover = -0.5
+	for _, m := range p.Venue.Speakers {
+		dx, dy, dz := m.X-pos[0], m.Y-pos[1], m.Z-pos[2]
+		d := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		g := mainXover * spatial.Gain(d, rolloff)
+		samp := spatial.DelaySamples(d, sr)
+		re += g * math.Cos(-omega*float64(samp))
+		im += g * math.Sin(-omega*float64(samp))
+	}
+
+	// サブ: mono(2x) * LR4 LP(-0.5) * DbToLin(LevelDb)/len(subs) -> -DbToLin(LevelDb)/len(subs)
+	if len(p.Venue.Subs) > 0 {
+		subXover := -dsp.DbToLin(p.Sub.LevelDb) / float64(len(p.Venue.Subs))
+		for _, s := range p.Venue.Subs {
+			dx, dy, dz := s.X-pos[0], s.Y-pos[1], s.Z-pos[2]
+			d := math.Sqrt(dx*dx + dy*dy + dz*dz)
+			pol := 1.0
+			if s.SubPolarity == project.SubPolarityInverted {
+				pol = -1.0
+			}
+			g := subXover * pol * dsp.DbToLin(s.SubGainDb) * spatial.Gain(d, rolloff)
+			samp := spatial.DelaySamples(d, sr) + int(math.Round(s.SubDelayMs*1e-3*float64(sr)))
+			re += g * math.Cos(-omega*float64(samp))
+			im += g * math.Sin(-omega*float64(samp))
+		}
+	}
+
+	mag := math.Hypot(re, im)
+	return 20 * math.Log10(math.Max(mag, 1e-9))
+}
+
+func TestAlignSubArrayCombinedMainPlusSubSeats(t *testing.T) {
+	const sr = project.OutputSampleRate
+	const hz = 90.0
+	venues := []string{"club", "livehouse", "hall", "arena", "outdoor", "dome"}
+	for _, id := range venues {
+		orig, pr, _ := newVenueCardioid(t, id)
+		aligned, timing, err := AlignSubArray(orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if timing.Guarded != "" {
+			t.Fatalf("%s unexpectedly guarded: %q", id, timing.Guarded)
+		}
+
+		seats := []struct {
+			name string
+			pos  [3]float64
+		}{
+			{"前方", [3]float64{0, pr.DepthM * 0.15, 1.2}},
+			{"中央", [3]float64{0, pr.DepthM * 0.50, 1.2}},
+			{"右端寄り", [3]float64{pr.WidthM * 0.35, pr.DepthM * 0.50, 1.2}},
+			{"後方", [3]float64{0, pr.DepthM * 0.90, 1.2}},
+		}
+		for _, seat := range seats {
+			beforeDb := directMainPlusSubLevelDb(orig, seat.pos, hz, sr)
+			afterDb := directMainPlusSubLevelDb(aligned, seat.pos, hz, sr)
+			diff := afterDb - beforeDb
+			t.Logf("%s %s %.2f %.2f %+.2f", id, seat.name, beforeDb, afterDb, diff)
+			// 中央(FOH基準点)では適用後が適用前より 0.1 dB を超えて下がらないことだけを検証する。
+			// 他の席は基準点合わせの結果として悪化しうるため、閾値で縛らず記録にとどめる。
+			if seat.name == "中央" && diff < -0.1 {
+				t.Errorf("%s 中央: 適用後が適用前より %.2f dB 下がった (許容 -0.1 dB)", id, diff)
+			}
+		}
+	}
+}

@@ -59,8 +59,12 @@
   let timingLoading = $state(false)
   let timingError = $state('')
   let aligning = $state(false)
-  let alignNotice = $state('')
-  let alignNoticeIsError = $state(false)
+  let alignNoticeState = $state.raw<{
+    text: string
+    isError: boolean
+    proj: project.Project
+    key: string
+  } | null>(null)
   let alignSeq = 0
 
   const groups = $derived(
@@ -138,8 +142,32 @@
   const currentTiming = $derived(subPhysical && timingData ? timingData.value : null)
   const timingStale = $derived(Boolean(timingData && timingData.key !== timingKey))
   const pairDiffWarning = $derived(
-    subPhysical && currentTiming && !timingError ? formatPairDiffWarning(currentTiming, subAlignment) : null,
+    subPhysical && currentTiming && !timingError && !timingStale
+      ? formatPairDiffWarning(currentTiming, subAlignment)
+      : null,
   )
+  const alignNoticeVisible = $derived(
+    Boolean(
+      alignNoticeState &&
+        app.proj === alignNoticeState.proj &&
+        buildSubTimingKey(app.proj) === alignNoticeState.key,
+    ),
+  )
+  const alignNotice = $derived(alignNoticeVisible && alignNoticeState ? alignNoticeState.text : '')
+  const alignNoticeIsError = $derived(alignNoticeVisible && alignNoticeState ? alignNoticeState.isError : false)
+
+  function clearAlignNotice() {
+    alignNoticeState = null
+  }
+
+  function setAlignNotice(proj: project.Project, text: string, isError: boolean) {
+    alignNoticeState = {
+      text,
+      isError,
+      proj,
+      key: buildSubTimingKey(proj),
+    }
+  }
 
   function bumpAlignSeq(): number {
     return ++alignSeq
@@ -162,29 +190,25 @@
     const startKey = buildSubTimingKey(startProj)
     const snapProj = $state.snapshot(startProj) as project.Project
     aligning = true
-    alignNotice = ''
-    alignNoticeIsError = false
+    clearAlignNotice()
     try {
       const res = await Go.AlignSubArray(snapProj)
       if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
       if (res.timing.guarded) {
         timingData = { key: startKey, value: res.timing }
         const msg = formatAlignResultNotice(res.timing, { prefix })
-        alignNotice = msg
-        alignNoticeIsError = true
+        setAlignNotice(startProj, msg, true)
         if (notifyGlobal) app.notify(msg)
         return
       }
       applyAlignedProject(res, startProj)
       const msg = formatAlignResultNotice(res.timing, { prefix })
-      alignNotice = msg
-      alignNoticeIsError = false
+      setAlignNotice(startProj, msg, false)
       if (notifyGlobal) app.notify(msg)
     } catch (err) {
       if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
       const msg = `共通遅延の計算に失敗しました: ${err instanceof Error ? err.message : String(err)}`
-      alignNotice = msg
-      alignNoticeIsError = true
+      setAlignNotice(startProj, msg, true)
       if (notifyGlobal) app.notify(msg)
     } finally {
       if (mine === alignSeq) aligning = false
@@ -201,8 +225,7 @@
     snapProj.sub.model = 'physical'
     snapProj.sub.alignment = 'manual'
     aligning = true
-    alignNotice = ''
-    alignNoticeIsError = false
+    clearAlignNotice()
     try {
       const res = await Go.AlignSubArray(snapProj)
       if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
@@ -211,23 +234,32 @@
         startProj.venue.subs = baseSubs.map((s) => ({ ...s }))
         startProj.sub = { ...startProj.sub, model: 'physical', alignment: 'manual' }
         const reason = guardedReasonLabel(res.timing.guarded)
-        alignNotice = `カーディオイド配置を適用しました（共通遅延なし・前後差 ${rearDelayMs.toFixed(2)} ms・後列反転・手動）${reason ? ` — ${reason}` : ''}`
-        alignNoticeIsError = true
+        setAlignNotice(
+          startProj,
+          `カーディオイド配置を適用しました（共通遅延なし・前後差 ${rearDelayMs.toFixed(2)} ms・後列反転・手動）${reason ? ` — ${reason}` : ''}`,
+          true,
+        )
         return
       }
       applyAlignedProject(res, startProj)
-      alignNotice = formatAlignResultNotice(res.timing, {
-        prefix: 'カーディオイド配置を適用しました',
-        rearDelayMs,
-      })
-      alignNoticeIsError = false
+      setAlignNotice(
+        startProj,
+        formatAlignResultNotice(res.timing, {
+          prefix: 'カーディオイド配置を適用しました',
+          rearDelayMs,
+        }),
+        false,
+      )
     } catch (err) {
       if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
       startProj.venue.subs = baseSubs.map((s) => ({ ...s }))
       startProj.sub = { ...startProj.sub, model: 'physical', alignment: 'manual' }
       const detail = err instanceof Error ? err.message : String(err)
-      alignNotice = `カーディオイド配置を適用しました（共通遅延の計算に失敗したため未補正: ${detail}）`
-      alignNoticeIsError = true
+      setAlignNotice(
+        startProj,
+        `カーディオイド配置を適用しました（共通遅延の計算に失敗したため未補正: ${detail}）`,
+        true,
+      )
     } finally {
       if (mine === alignSeq) aligning = false
     }

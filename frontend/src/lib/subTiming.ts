@@ -1,3 +1,4 @@
+import type { venue } from '../../wailsjs/go/models'
 import { subAlignmentOf, subDelayOf, subGainOf, subModelOf, subPolarityOf } from './subArray.ts'
 import type { SubAlignment, SubParamsLike, SubSpeakerState } from './subArray.ts'
 
@@ -5,35 +6,8 @@ export const SUB_TIMING_DEBOUNCE_MS = 120
 export const SUB_TIMING_DRIFT_DROP_DB = 0.4
 export const SUB_PAIR_DIFF_WARN_MS = 0.1
 
-export interface SubUnitTimingLike {
-  id: string
-  configuredMs: number
-  autoMs: number
-  effectiveMs: number
-  fohArrivalMs: number
-  inverted: boolean
-}
-
-export interface SubPairTimingLike {
-  frontId: string
-  rearId: string
-  spacingMs: number
-  configuredDiffMs: number
-  effectiveDiffMs: number
-  fohDiffMs: number
-}
-
-export interface SubTimingLike {
-  units: SubUnitTimingLike[]
-  pairs: SubPairTimingLike[]
-  crossoverHz: number
-  phaseDiffDeg: number
-  dropDb: number
-  commonDelayMs: number
-  proposedCommonMs: number
-  capped: boolean
-  guarded: string
-}
+/** Wails生成の venue.SubTiming から convertValues メソッドを除いた入力型(素のオブジェクト互換)。 */
+export type SubTimingInput = Omit<venue.SubTiming, 'convertValues'>
 
 export interface SubTimingProjectLike {
   venue: {
@@ -107,11 +81,11 @@ export function formatDropDb(db: number): string {
  * manual のときは切替前の予告、foh のときは現在の状態と「前後差を保つ整合」ボタン表示フラグを返す。
  */
 export function formatPairDiffWarning(
-  timing: SubTimingLike | null | undefined,
+  timing: SubTimingInput | null | undefined,
   alignment: SubAlignment,
 ): PairDiffWarning | null {
   if (!timing || timing.pairs.length === 0) return null
-  let worst: SubPairTimingLike | null = null
+  let worst: venue.SubPairTiming | null = null
   let worstDelta = -1
   for (const pair of timing.pairs) {
     const delta = Math.abs(pair.fohDiffMs - pair.configuredDiffMs)
@@ -144,26 +118,35 @@ export function formatPairDiffWarning(
 }
 
 /**
+ * 再計算は可能だが、現在の設定では基準点(FOH)で信号が打ち消し合っているときの案内文を返す。
+ * guarded と同時に立っているときは guarded の理由だけを出すため空文字を返す。
+ */
+export function formatCurrentCancelledNotice(timing: SubTimingInput | null | undefined): string {
+  if (!timing || timing.guarded || !timing.currentCancelled) return ''
+  return '現在の設定では基準点(FOH)で信号が打ち消し合っています。共通遅延の再計算で改善できます。'
+}
+
+/**
  * manual 整合でクロスオーバーの低下が 0.4 dB 以上になったときの再計算案内を返す。
  */
 export function formatPhaseDriftNotice(
-  timing: SubTimingLike | null | undefined,
+  timing: SubTimingInput | null | undefined,
   alignment: SubAlignment,
 ): string {
-  if (!timing || alignment !== 'manual' || timing.guarded) return ''
+  if (!timing || alignment !== 'manual' || timing.guarded || timing.currentCancelled) return ''
   if (!Number.isFinite(timing.dropDb) || timing.dropDb < SUB_TIMING_DRIFT_DROP_DB) return ''
   const fromText = formatMs2(timing.commonDelayMs)
   const toText = formatMs2(timing.proposedCommonMs)
   if (fromText === toText) {
     return 'クロスオーバーで位相がずれていますが、共通遅延の調整では改善できません。'
   }
-  return `配置またはクロスオーバーの変更で位相がずれています。再計算すると共通遅延が ${fromText} → ${toText} ms になります`
+  return `クロスオーバーでメインとサブの位相がずれています。再計算すると共通遅延が ${fromText} → ${toText} ms になります`
 }
 
 /**
  * 再計算の提案が 50 ms 上限に当たるときの補足文を返す。
  */
-export function formatCappedNotice(timing: SubTimingLike | null | undefined): string {
+export function formatCappedNotice(timing: SubTimingInput | null | undefined): string {
   if (!timing || timing.guarded || !timing.capped) return ''
   return '共通遅延が 50 ms の上限に当たるため、再計算しても位相を合わせきれないことがあります。'
 }
@@ -172,12 +155,12 @@ export function formatCappedNotice(timing: SubTimingLike | null | undefined): st
  * AlignSubArray の実行結果を短い通知文に整形する。
  */
 export function formatAlignResultNotice(
-  timing: SubTimingLike,
+  timing: SubTimingInput,
   options: { prefix: string; rearDelayMs?: number },
 ): string {
   if (timing.guarded) {
     const reason = guardedReasonLabel(timing.guarded)
-    return `${options.prefix}: ${reason || '共通遅延を計算できませんでした。'}`
+    return `変更していません: ${reason || '共通遅延を計算できませんでした。'}`
   }
   const parts: string[] = [`共通遅延 ${formatMs2(timing.commonDelayMs)} ms`]
   if (timing.capped) parts.push('50ms上限')

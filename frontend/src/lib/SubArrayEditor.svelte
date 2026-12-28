@@ -29,6 +29,7 @@
   } from './subArray'
   import {
     formatCappedNotice,
+    formatCurrentCancelledNotice,
     formatDeg1,
     formatDropDb,
     formatMs2,
@@ -69,9 +70,12 @@
   } = $props()
 
   let open = $state(false)
-  let localNotice = $state('')
+  let localNoticeState = $state.raw<{ text: string; proj: project.Project } | null>(null)
   let useExternalNotice = $state(false)
 
+  const localNotice = $derived(
+    localNoticeState && app.proj === localNoticeState.proj ? localNoticeState.text : '',
+  )
   const displayNotice = $derived(useExternalNotice ? externalNotice : localNotice)
   const displayNoticeIsError = $derived(useExternalNotice ? externalNoticeIsError : false)
 
@@ -85,9 +89,18 @@
   const alignment = $derived(subAlignmentOf(app.proj?.sub))
   const subOff = $derived(app.proj?.sub.enabled !== 'on')
 
-  const guardedNotice = $derived(timing ? guardedReasonLabel(timing.guarded) : '')
-  const cappedNotice = $derived(formatCappedNotice(timing))
-  const driftNotice = $derived(formatPhaseDriftNotice(timing, alignment))
+  const phaseUnavailable = $derived(
+    Boolean(
+      timing &&
+        (timing.currentCancelled ||
+          timing.guarded === 'no-mains' ||
+          timing.guarded === 'no-subs'),
+    ),
+  )
+  const guardedNotice = $derived(!timingStale && timing ? guardedReasonLabel(timing.guarded) : '')
+  const currentCancelledNotice = $derived(!timingStale ? formatCurrentCancelledNotice(timing) : '')
+  const cappedNotice = $derived(!timingStale ? formatCappedNotice(timing) : '')
+  const driftNotice = $derived(!timingStale ? formatPhaseDriftNotice(timing, alignment) : '')
 
   function setModel(next: SubModel) {
     if (!app.proj) return
@@ -118,25 +131,26 @@
   }
 
   function applyPreset(id: SubPresetId) {
-    if (!app.proj) return
+    const proj = app.proj
+    if (!proj) return
     const result = buildSubPreset(id, widthM, depthM)
     if (id === 'cardioid') {
       useExternalNotice = true
-      localNotice = ''
+      localNoticeState = null
       onApplyCardioid(result.subs.map(toProjectSpeaker), result.rearDelayMs ?? 0)
       return
     }
     onSubChange()
-    app.proj.venue.subs = result.subs.map(toProjectSpeaker)
-    app.proj.sub.alignment = result.alignment
+    proj.venue.subs = result.subs.map(toProjectSpeaker)
+    proj.sub.alignment = result.alignment
     const label = SUB_PRESET_LABELS.find((p) => p.id === id)?.label ?? id
     useExternalNotice = false
-    localNotice = `${label}配置を適用しました（${result.subs.length}台・自動FOH整合）`
+    localNoticeState = { text: `${label}配置を適用しました（${result.subs.length}台・自動FOH整合）`, proj }
   }
 
   function handleAlignClick() {
     useExternalNotice = true
-    localNotice = ''
+    localNoticeState = null
     onAlign()
   }
 
@@ -145,7 +159,7 @@
     onSubChange()
     app.proj.venue.subs = [...app.proj.venue.subs, toProjectSpeaker(createAddedSub(app.proj.venue.subs, widthM))]
     useExternalNotice = false
-    localNotice = ''
+    localNoticeState = null
   }
 
   function removeSub(index: number) {
@@ -153,7 +167,7 @@
     onSubChange()
     app.proj.venue.subs = app.proj.venue.subs.filter((_, i) => i !== index)
     useExternalNotice = false
-    localNotice = ''
+    localNoticeState = null
   }
 
   function updateCoord(s: SubSpeakerState, field: 'x' | 'y' | 'z', text: string) {
@@ -286,14 +300,17 @@
             {:else}
               <div class="timing-summary">
                 <span>XO <b>{Math.round(timing.crossoverHz)} Hz</b></span>
-                <span>位相差 <b>{timing.guarded ? '--' : formatDeg1(timing.phaseDiffDeg)}</b></span>
-                <span>低下 <b>{timing.guarded ? '--' : formatDropDb(timing.dropDb)}</b></span>
+                <span>位相差 <b>{phaseUnavailable ? '--' : formatDeg1(timing.phaseDiffDeg)}</b></span>
+                <span>低下 <b>{phaseUnavailable ? '--' : formatDropDb(timing.dropDb)}</b></span>
                 <span>共通 <b>{formatMs2(timing.commonDelayMs)} ms</b></span>
                 {#if timingLoading}<span class="timing-loading">更新中…</span>{/if}
               </div>
 
               {#if guardedNotice}
                 <div class="timing-warn" role="status">{guardedNotice}</div>
+              {/if}
+              {#if currentCancelledNotice}
+                <div class="timing-warn" role="status">{currentCancelledNotice}</div>
               {/if}
               {#if cappedNotice}
                 <div class="timing-warn" role="status">{cappedNotice}</div>

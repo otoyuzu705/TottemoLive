@@ -615,6 +615,7 @@ export namespace venue {
 	    proposedCommonMs: number;
 	    capped: boolean;
 	    guarded: string;
+	    currentCancelled: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SubTiming(source);
@@ -631,6 +632,7 @@ export namespace venue {
 	        this.proposedCommonMs = source["proposedCommonMs"];
 	        this.capped = source["capped"];
 	        this.guarded = source["guarded"];
+	        this.currentCancelled = source["currentCancelled"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

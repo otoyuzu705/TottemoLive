@@ -249,6 +249,9 @@ TottemoLive/
 | `ListParams() []ParamSpec` | 音作りパラメーターの定義一覧。音作りパネルはこれから生成する |
 | `ListVenues() []VenuePreset` | 会場プリセット一覧 |
 | `ApplyVenue(p Project, presetID string) (Project, error)` | 会場を切り替え、スピーカー位置と残響の既定値を反映したProjectを返す |
+| `SubHeatmap(p Project, hz float64, cols int, rows int) ([]float64, error)` | サブの低音分布(行優先の相対dB)を返す |
+| `SubTiming(p Project) (SubTiming, error)` | サブ各台の実効遅延、前後ペアの遅延差、クロスオーバーでのメインとの位相差を返す |
+| `AlignSubArray(p Project) (SubAlignResult, error)` | 前後差を保ったまま共通遅延を再計算したProjectと、その時間合わせの状態を返す |
 | `ListSoundPresets() []SoundPresetInfo` | 音作りプリセット一覧(出荷時 + ユーザー保存) |
 | `ApplySoundPreset(p Project, name string) (Project, error)` | プリセットの値を反映したProjectを返す |
 | `SaveSoundPreset(name string, p Project) error` / `DeleteSoundPreset(name string) error` | ユーザープリセットの保存と削除 |
@@ -410,7 +413,7 @@ v1.4.1 で、新規プロジェクトの初期状態(座席 y = 19 m と、PA・
 共通遅延の計算は `internal/venue/sub_timing.go` に置き、フロントは結果の表示と適用だけを行う。伝搬遅延のサンプル丸めと距離減衰は再生時と同じ `spatial` の関数を使う。
 
 - `App.SubTiming(project)` は、各台の設定・自動・実効遅延、前後ペアの遅延差、クロスオーバーでのメインとの位相差、等振幅で足したときの同位相からの低下（dB）、再計算した場合の共通遅延を返す。前後ペアは、逆相の台と、横のずれが0.5 m以内で客席側にある最も近い正相の台の組とする。
-- `App.AlignSubArray(project)` は、各台の `subDelayMs` から最小値を共通分として除き、残った台ごとの差を保ったまま共通遅延を求め直す。適用後は `physical`・`manual` になる。メインまたはサブがない場合と、基準点で信号が打ち消し合う場合は何も変えず、理由を返す。
+- `App.AlignSubArray(project)` は、各台の `subDelayMs` から最小値を共通分として除き、残った台ごとの差を保ったまま共通遅延を求め直す。適用後は `physical`・`manual` になる。メインまたはサブがない場合と、台ごとの遅延差を保つと基準点で信号が打ち消し合う場合は何も変えず、理由を `guarded` で返す。現在の設定で打ち消し合っているだけなら `currentCancelled` とし、再計算はできる。
 - 配置やクロスオーバーを変えても遅延は自動では書き換えない。`manual` で低下が0.4 dB以上になると再計算を案内する。保存済みの遅延は読み込み時にも変えない。
 - `foh` は台ごとに遅延を足すため、カーディオイドの前後差が崩れることがある。旧プロジェクトの音を保つため計算は変えず、前後差が0.1 ms以上変わる場合に、切り替える前と `foh` の使用中に画面で知らせる。
 

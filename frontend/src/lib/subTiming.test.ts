@@ -4,16 +4,17 @@ import {
   buildSubTimingKey,
   formatAlignResultNotice,
   formatCappedNotice,
+  formatCurrentCancelledNotice,
   formatDeg1,
   formatDropDb,
   formatMs2,
   formatPairDiffWarning,
   formatPhaseDriftNotice,
   guardedReasonLabel,
-  type SubTimingLike,
+  type SubTimingInput,
 } from './subTiming.ts'
 
-function baseTiming(overrides: Partial<SubTimingLike> = {}): SubTimingLike {
+function baseTiming(overrides: Partial<SubTimingInput> = {}): SubTimingInput {
   return {
     units: [],
     pairs: [],
@@ -24,6 +25,7 @@ function baseTiming(overrides: Partial<SubTimingLike> = {}): SubTimingLike {
     proposedCommonMs: 4.1,
     capped: false,
     guarded: '',
+    currentCancelled: false,
     ...overrides,
   }
 }
@@ -101,9 +103,10 @@ test('formatPhaseDriftNotice, formatCappedNotice, guardedReasonLabel, and format
   assert.equal(formatPhaseDriftNotice(baseTiming({ dropDb: 0.39 }), 'manual'), '')
   assert.equal(formatPhaseDriftNotice(baseTiming({ dropDb: 1.5 }), 'foh'), '')
   assert.equal(formatPhaseDriftNotice(baseTiming({ dropDb: 1.5, guarded: 'cancelled' }), 'manual'), '')
+  assert.equal(formatPhaseDriftNotice(baseTiming({ dropDb: 1.5, currentCancelled: true }), 'manual'), '')
   assert.equal(
     formatPhaseDriftNotice(baseTiming({ dropDb: 0.4, commonDelayMs: 1.2, proposedCommonMs: 4.56 }), 'manual'),
-    '配置またはクロスオーバーの変更で位相がずれています。再計算すると共通遅延が 1.20 → 4.56 ms になります',
+    'クロスオーバーでメインとサブの位相がずれています。再計算すると共通遅延が 1.20 → 4.56 ms になります',
   )
   assert.equal(
     formatPhaseDriftNotice(baseTiming({ dropDb: 0.8, commonDelayMs: 50, proposedCommonMs: 50 }), 'manual'),
@@ -113,6 +116,13 @@ test('formatPhaseDriftNotice, formatCappedNotice, guardedReasonLabel, and format
     formatPhaseDriftNotice(baseTiming({ dropDb: 0.8, commonDelayMs: 1.231, proposedCommonMs: 1.234 }), 'manual'),
     'クロスオーバーで位相がずれていますが、共通遅延の調整では改善できません。',
   )
+
+  assert.equal(formatCurrentCancelledNotice(baseTiming({ currentCancelled: false })), '')
+  assert.equal(
+    formatCurrentCancelledNotice(baseTiming({ currentCancelled: true, guarded: '' })),
+    '現在の設定では基準点(FOH)で信号が打ち消し合っています。共通遅延の再計算で改善できます。',
+  )
+  assert.equal(formatCurrentCancelledNotice(baseTiming({ currentCancelled: true, guarded: 'cancelled' })), '')
 
   assert.equal(formatCappedNotice(baseTiming({ capped: false })), '')
   assert.equal(formatCappedNotice(baseTiming({ capped: true, guarded: 'cancelled' })), '')
@@ -135,7 +145,11 @@ test('formatPhaseDriftNotice, formatCappedNotice, guardedReasonLabel, and format
   )
   assert.equal(
     formatAlignResultNotice(baseTiming({ guarded: 'no-mains' }), { prefix: '共通遅延を再計算しました' }),
-    '共通遅延を再計算しました: メインPAがないため共通遅延を計算できません。',
+    '変更していません: メインPAがないため共通遅延を計算できません。',
+  )
+  assert.equal(
+    formatAlignResultNotice(baseTiming({ guarded: 'cancelled' }), { prefix: '前後差を保つ整合に切り替えました' }),
+    '変更していません: 基準点(FOH)で信号が打ち消し合うため共通遅延を計算できません。',
   )
 
   assert.equal(formatMs2(3.5), '3.50')
