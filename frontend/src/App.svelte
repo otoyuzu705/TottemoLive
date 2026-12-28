@@ -75,7 +75,7 @@
         <button role="tab" aria-selected={centerView === 'map'} class:active={centerView === 'map'} onclick={() => chooseCenter('map')}>会場マップ</button>
         <button role="tab" aria-selected={centerView === 'spectrum'} class:active={centerView === 'spectrum'} onclick={() => chooseCenter('spectrum')}>スペクトラム</button>
       </div>
-      <div class="view">
+      <div class="view" class:scrollable={centerView === 'map'}>
         {#if centerView === 'map'}<VenueMap />{:else}<Spectrum />{/if}
       </div>
     </div>
@@ -107,13 +107,14 @@
   aside, .center { padding: 12px; min-height: 0; overflow-y: auto; }
   .left { border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 18px; }
   .right { border-left: 1px solid var(--line); overflow: hidden; }
-  .center { overflow: hidden; display: flex; flex-direction: column; }
-  .tabs { display: flex; margin-bottom: 8px; }
+  .center { overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
+  .tabs { display: flex; flex-shrink: 0; margin-bottom: 8px; }
   .tabs button { border-radius: 0; }
   .tabs button:first-child { border-radius: 5px 0 0 5px; }
   .tabs button:last-child { border-radius: 0 5px 5px 0; margin-left: -1px; }
   .tabs button.active { background: var(--accent-dim); border-color: var(--accent); }
   .view { flex: 1; min-height: 0; }
+  .view.scrollable { flex: 1 0 auto; display: flex; flex-direction: column; }
   footer { border-top: 1px solid var(--line); padding: 10px 12px 12px; display: grid; gap: 10px; background: var(--panel); }
   .toast { position: fixed; bottom: 150px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--warn); border-radius: 6px; padding: 8px 14px; max-width: 70vw; z-index: 20; }
 </style>

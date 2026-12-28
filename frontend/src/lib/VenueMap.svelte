@@ -1022,6 +1022,8 @@
       onMainMetricChange={setMainMetric}
       {mainLoading}
       {mainError}
+      {mainSeatLoading}
+      {mainSeatError}
       mainSeatDb={listenerMainDb}
       {mainFringeNote}
       {mainInterfNote}
@@ -1449,11 +1451,12 @@
 </section>
 
 <style>
-  section { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; }
+  section { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; gap: 6px; }
+  h2 { flex-shrink: 0; }
   .tip { font-weight: 400; margin-left: 10px; letter-spacing: 0; }
   .box { position: relative; min-height: 0; }
-  .top { flex: 1; }
-  .side-wrap { display: flex; flex-direction: column; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
+  .top { flex: 1 0 240px; min-height: 240px; }
+  .side-wrap { display: flex; flex-direction: column; flex-shrink: 0; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
   .side-wrap.detailed { height: 176px; }
   .side-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 11px; color: var(--muted); }
   .side-note { font-size: 10px; color: var(--muted); opacity: 0.9; white-space: nowrap; }

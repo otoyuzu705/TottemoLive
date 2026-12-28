@@ -69,7 +69,7 @@ func AirFIR(dist, scale float64, sr int) []float32 {
 }
 
 // airAttnDb は距離 dist(m)・倍率 scale・補正 comp の空気吸収減衰(dB、負なら持ち上げ)を返す。
-// dist または scale が 0 以下なら 0。AirFIRComp と combineFIRsWithRolloff・DirectFilterGain で共有する。
+// dist または scale が 0 以下なら 0。AirFIRComp で使用し、内部で DirectBandModel と共有する airAttnDbWithPerM を呼ぶ。
 func airAttnDb(f, dist, scale float64, comp AirComp) float64 {
 	if dist <= 0 || scale <= 0 {
 		return 0

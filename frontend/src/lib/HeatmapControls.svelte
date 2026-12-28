@@ -39,6 +39,8 @@
     onMainMetricChange: (metric: MainMetric) => void
     mainLoading: boolean
     mainError: string
+    mainSeatLoading: boolean
+    mainSeatError: string
     mainSeatDb: number | null
     mainFringeNote: string
     mainInterfNote: string
@@ -68,6 +70,8 @@
     onMainMetricChange,
     mainLoading,
     mainError,
+    mainSeatLoading,
+    mainSeatError,
     mainSeatDb,
     mainFringeNote,
     mainInterfNote,
@@ -91,7 +95,9 @@
     return {
       min: `${MAIN_LEVEL_DB_MIN}`,
       max: `+${MAIN_LEVEL_DB_MAX} dB`,
-      note: hasBaseline ? '基準点(客席中央)比 · 比較元基準' : '基準点(客席中央)比',
+      note: hasBaseline
+        ? '比較元の客席中央・全台・左右別々の音を 0 dB'
+        : '客席中央・全台・左右別々の音を 0 dB',
     }
   })
 </script>
@@ -126,15 +132,17 @@
         />
         <span class="hm-hz">{subHz} Hz</span>
       </label>
-      <span class="hm-seat" title="リスナー位置での相対音圧(10m・単体・0dB基準)">
-        座席 {formatRelativeDb(subSeatDb)}
-      </span>
-      <div class="hm-legend" aria-label="相対dBの凡例">
-        <div class="hm-grad" style={`background:${subGradient}`}></div>
-        <div class="hm-ticks">
-          <span>-60</span>
-          <span class="hm-zero" style={`left:${subZeroPct.toFixed(1)}%`}>0</span>
-          <span>+24 dB</span>
+      <div class="hm-readout">
+        <span class="hm-seat" title="リスナー位置での相対音圧(10m・単体・0dB基準)">
+          座席 {formatRelativeDb(subSeatDb)}
+        </span>
+        <div class="hm-legend" aria-label="相対dBの凡例">
+          <div class="hm-grad" style={`background:${subGradient}`}></div>
+          <div class="hm-ticks">
+            <span>-60</span>
+            <span class="hm-zero" style={`left:${subZeroPct.toFixed(1)}%`}>0</span>
+            <span>+24 dB</span>
+          </div>
         </div>
       </div>
       {#if subLoading}
@@ -183,6 +191,7 @@
         <option value="identical">左右同じ音</option>
       </select>
     </label>
+    <span class="hm-signal-hint">モノラルの曲や中央の歌声は「左右同じ音」に近い</span>
 
     <label class="hm-field">
       <span>表示</span>
@@ -210,18 +219,24 @@
       {/if}
     </div>
 
-    <span class="hm-seat" title={mainRangeLabels.note}>
-      座席 {formatRelativeDb(mainSeatDb)}
-    </span>
+    <div class="hm-readout">
+      {#if mainSeatLoading}
+        <span class="hm-seat" title={mainRangeLabels.note}>座席 --</span>
+      {:else if mainSeatError}
+        <span class="hm-seat hm-err" title={mainSeatError} role="alert">座席 取得できません</span>
+      {:else}
+        <span class="hm-seat" title={mainRangeLabels.note}>座席 {formatRelativeDb(mainSeatDb)}</span>
+      {/if}
 
-    <div class="hm-legend" aria-label={`メインPA分布の凡例(${mainRangeLabels.note})`}>
-      <div class="hm-grad" style={`background:${mainGradient}`}></div>
-      <div class="hm-ticks">
-        <span>{mainRangeLabels.min}</span>
-        <span class="hm-zero" style={`left:${mainZeroPct.toFixed(1)}%`}>0</span>
-        <span>{mainRangeLabels.max}</span>
+      <div class="hm-legend main" aria-label={`メインPA分布の凡例(${mainRangeLabels.note})`}>
+        <div class="hm-grad" style={`background:${mainGradient}`}></div>
+        <div class="hm-ticks">
+          <span>{mainRangeLabels.min}</span>
+          <span class="hm-zero" style={`left:${mainZeroPct.toFixed(1)}%`}>0</span>
+          <span>{mainRangeLabels.max}</span>
+        </div>
+        <div class="hm-note">{mainRangeLabels.note}</div>
       </div>
-      <div class="hm-note">{mainRangeLabels.note}</div>
     </div>
 
     {#if mainLoading}
@@ -245,9 +260,10 @@
   .hm-bar {
     display: flex;
     flex-wrap: wrap;
+    flex-shrink: 0;
     align-items: center;
-    gap: 5px 8px;
-    padding: 5px 8px;
+    gap: 4px 8px;
+    padding: 4px 8px;
     background: var(--panel-2);
     border: 1px solid var(--line);
     border-radius: 5px;
@@ -323,6 +339,14 @@
     text-align: right;
     white-space: nowrap;
   }
+  .hm-readout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
   .hm-seat {
     font-variant-numeric: tabular-nums;
     color: var(--text);
@@ -334,7 +358,12 @@
     gap: 1px;
     width: 156px;
     max-width: 100%;
-    flex-shrink: 0;
+    flex: 0 1 156px;
+    min-width: 0;
+  }
+  .hm-legend.main {
+    width: 196px;
+    flex-basis: 196px;
   }
   .hm-grad {
     height: 7px;
@@ -358,9 +387,16 @@
     font-size: 9px;
     color: var(--muted);
     line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+  }
+  .hm-signal-hint {
+    flex-basis: 100%;
+    font-size: 10px;
+    color: var(--muted);
+    line-height: 1.15;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .hm-status {
     color: var(--muted);
@@ -370,8 +406,10 @@
     flex-basis: 100%;
     color: var(--muted);
     font-size: 10px;
-    line-height: 1.3;
+    line-height: 1.15;
+    min-width: 0;
     max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .hm-notice {
     color: var(--warn);
