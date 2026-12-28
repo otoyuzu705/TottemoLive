@@ -64,6 +64,38 @@ export namespace main {
 	        this.channels = source["channels"];
 	    }
 	}
+	export class SubAlignResult {
+	    project: project.Project;
+	    timing: venue.SubTiming;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubAlignResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project = this.convertValues(source["project"], project.Project);
+	        this.timing = this.convertValues(source["timing"], venue.SubTiming);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class WindowResult {
 	    url: string;
 	    startSec: number;
@@ -509,6 +541,96 @@ export namespace venue {
 	        this.rt60Sec = source["rt60Sec"];
 	        this.volumeM3 = source["volumeM3"];
 	        this.q = source["q"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SubPairTiming {
+	    frontId: string;
+	    rearId: string;
+	    spacingMs: number;
+	    configuredDiffMs: number;
+	    effectiveDiffMs: number;
+	    fohDiffMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubPairTiming(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.frontId = source["frontId"];
+	        this.rearId = source["rearId"];
+	        this.spacingMs = source["spacingMs"];
+	        this.configuredDiffMs = source["configuredDiffMs"];
+	        this.effectiveDiffMs = source["effectiveDiffMs"];
+	        this.fohDiffMs = source["fohDiffMs"];
+	    }
+	}
+	export class SubUnitTiming {
+	    id: string;
+	    configuredMs: number;
+	    autoMs: number;
+	    effectiveMs: number;
+	    fohArrivalMs: number;
+	    inverted: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubUnitTiming(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.configuredMs = source["configuredMs"];
+	        this.autoMs = source["autoMs"];
+	        this.effectiveMs = source["effectiveMs"];
+	        this.fohArrivalMs = source["fohArrivalMs"];
+	        this.inverted = source["inverted"];
+	    }
+	}
+	export class SubTiming {
+	    units: SubUnitTiming[];
+	    pairs: SubPairTiming[];
+	    crossoverHz: number;
+	    phaseDiffDeg: number;
+	    dropDb: number;
+	    commonDelayMs: number;
+	    proposedCommonMs: number;
+	    capped: boolean;
+	    guarded: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubTiming(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.units = this.convertValues(source["units"], SubUnitTiming);
+	        this.pairs = this.convertValues(source["pairs"], SubPairTiming);
+	        this.crossoverHz = source["crossoverHz"];
+	        this.phaseDiffDeg = source["phaseDiffDeg"];
+	        this.dropDb = source["dropDb"];
+	        this.commonDelayMs = source["commonDelayMs"];
+	        this.proposedCommonMs = source["proposedCommonMs"];
+	        this.capped = source["capped"];
+	        this.guarded = source["guarded"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
