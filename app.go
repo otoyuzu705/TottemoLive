@@ -365,6 +365,26 @@ func (a *App) SubHeatmap(p project.Project, hz float64, cols int, rows int) ([]f
 	return venue.SubHeatmap(p, hz, cols, rows)
 }
 
+// SubAlignResult は AlignSubArray の結果(更新後のプロジェクトと時間合わせ情報)。
+type SubAlignResult struct {
+	Project project.Project `json:"project"`
+	Timing  venue.SubTiming `json:"timing"`
+}
+
+// SubTiming は基準点(FOH)におけるサブ各台の実効遅延・前後ペアの遅延差・クロスオーバー位相差を返す。
+func (a *App) SubTiming(p project.Project) (venue.SubTiming, error) {
+	return venue.SubTimingFor(p)
+}
+
+// AlignSubArray は前後差を保ったまま共通遅延を再計算し、物理モデル・手動整合のプロジェクトと時間合わせ情報を返す。
+func (a *App) AlignSubArray(p project.Project) (SubAlignResult, error) {
+	out, timing, err := venue.AlignSubArray(p)
+	if err != nil {
+		return SubAlignResult{}, err
+	}
+	return SubAlignResult{Project: out, Timing: timing}, nil
+}
+
 func (a *App) ListSoundPresets() ([]project.SoundPresetInfo, error) {
 	list, err := a.presets.List()
 	if list == nil {

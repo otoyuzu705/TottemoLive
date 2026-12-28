@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { project } from '../../wailsjs/go/models'
+  import { project, type venue } from '../../wailsjs/go/models'
   import { app } from './store.svelte'
   import {
     MAX_SUBS,
@@ -27,21 +27,57 @@
     type SubPresetId,
     type SubSpeakerState,
   } from './subArray'
+  import {
+    formatCappedNotice,
+    formatCurrentCancelledNotice,
+    formatDeg1,
+    formatDropDb,
+    formatMs2,
+    formatPhaseDriftNotice,
+    guardedReasonLabel,
+  } from './subTiming'
 
   let {
     hasModelSpec = false,
     hasAlignmentSpec = false,
     modelHiddenByAdvanced = false,
     alignmentHiddenByAdvanced = false,
+    timing = null,
+    timingLoading = false,
+    timingError = '',
+    timingStale = false,
+    aligning = false,
+    externalNotice = '',
+    externalNoticeIsError = false,
+    onAlign = () => {},
+    onApplyCardioid = () => {},
+    onSubChange = () => {},
   }: {
     hasModelSpec?: boolean
     hasAlignmentSpec?: boolean
     modelHiddenByAdvanced?: boolean
     alignmentHiddenByAdvanced?: boolean
+    timing?: venue.SubTiming | null
+    timingLoading?: boolean
+    timingError?: string
+    timingStale?: boolean
+    aligning?: boolean
+    externalNotice?: string
+    externalNoticeIsError?: boolean
+    onAlign?: () => void
+    onApplyCardioid?: (subs: project.Speaker[], rearDelayMs: number) => void
+    onSubChange?: () => void
   } = $props()
 
   let open = $state(false)
-  let notice = $state('')
+  let localNoticeState = $state.raw<{ text: string; proj: project.Project } | null>(null)
+  let useExternalNotice = $state(false)
+
+  const localNotice = $derived(
+    localNoticeState && app.proj === localNoticeState.proj ? localNoticeState.text : '',
+  )
+  const displayNotice = $derived(useExternalNotice ? externalNotice : localNotice)
+  const displayNoticeIsError = $derived(useExternalNotice ? externalNoticeIsError : false)
 
   const preset = $derived(app.venues.find((v) => v.id === app.proj?.venue.preset))
   const widthM = $derived(preset?.widthM ?? 20)
@@ -53,13 +89,28 @@
   const alignment = $derived(subAlignmentOf(app.proj?.sub))
   const subOff = $derived(app.proj?.sub.enabled !== 'on')
 
+  const phaseUnavailable = $derived(
+    Boolean(
+      timing &&
+        (timing.currentCancelled ||
+          timing.guarded === 'no-mains' ||
+          timing.guarded === 'no-subs'),
+    ),
+  )
+  const guardedNotice = $derived(!timingStale && timing ? guardedReasonLabel(timing.guarded) : '')
+  const currentCancelledNotice = $derived(!timingStale ? formatCurrentCancelledNotice(timing) : '')
+  const cappedNotice = $derived(!timingStale ? formatCappedNotice(timing) : '')
+  const driftNotice = $derived(!timingStale ? formatPhaseDriftNotice(timing, alignment) : '')
+
   function setModel(next: SubModel) {
     if (!app.proj) return
+    onSubChange()
     app.proj.sub.model = next
   }
 
   function setAlignment(next: SubAlignment) {
     if (!app.proj) return
+    onSubChange()
     app.proj.sub.alignment = next
   }
 
@@ -80,53 +131,49 @@
   }
 
   function applyPreset(id: SubPresetId) {
-    if (!app.proj) return
-    const result =
-      id === 'cardioid'
-        ? buildSubPreset(id, widthM, depthM, {
-            mains: app.proj.venue.speakers,
-            crossoverHz: app.proj.sub.crossoverHz,
-            distanceRolloff: app.proj.spatial.distanceRolloff,
-            sampleRate: app.proj.output.sampleRate,
-          })
-        : buildSubPreset(id, widthM, depthM)
-    app.proj.venue.subs = result.subs.map(toProjectSpeaker)
+    const proj = app.proj
+    if (!proj) return
+    const result = buildSubPreset(id, widthM, depthM)
     if (id === 'cardioid') {
-      app.proj.sub.model = 'physical'
-      app.proj.sub.alignment = 'manual'
-      const commonMs = (result.commonDelayMs ?? 0).toFixed(2)
-      const diffMs = (result.rearDelayMs ?? 0).toFixed(2)
-      const note =
-        result.guarded === 'cancelled'
-          ? '［相殺］'
-          : result.guarded === 'no-mains'
-            ? '［メインなし］'
-            : result.capped
-              ? '［50ms上限］'
-              : ''
-      notice = `カーディオイド配置を適用しました（共通遅延 ${commonMs} ms${note}・前後差 ${diffMs} ms・後列反転・手動）`
-    } else {
-      app.proj.sub.alignment = result.alignment
-      const label = SUB_PRESET_LABELS.find((p) => p.id === id)?.label ?? id
-      notice = `${label}配置を適用しました（${result.subs.length}台・自動FOH整合）`
+      useExternalNotice = true
+      localNoticeState = null
+      onApplyCardioid(result.subs.map(toProjectSpeaker), result.rearDelayMs ?? 0)
+      return
     }
+    onSubChange()
+    proj.venue.subs = result.subs.map(toProjectSpeaker)
+    proj.sub.alignment = result.alignment
+    const label = SUB_PRESET_LABELS.find((p) => p.id === id)?.label ?? id
+    useExternalNotice = false
+    localNoticeState = { text: `${label}配置を適用しました（${result.subs.length}台・自動FOH整合）`, proj }
+  }
+
+  function handleAlignClick() {
+    useExternalNotice = true
+    localNoticeState = null
+    onAlign()
   }
 
   function addSub() {
     if (!app.proj || !canAddSub(app.proj.venue.subs)) return
+    onSubChange()
     app.proj.venue.subs = [...app.proj.venue.subs, toProjectSpeaker(createAddedSub(app.proj.venue.subs, widthM))]
-    notice = ''
+    useExternalNotice = false
+    localNoticeState = null
   }
 
   function removeSub(index: number) {
     if (!app.proj) return
+    onSubChange()
     app.proj.venue.subs = app.proj.venue.subs.filter((_, i) => i !== index)
-    notice = ''
+    useExternalNotice = false
+    localNoticeState = null
   }
 
   function updateCoord(s: SubSpeakerState, field: 'x' | 'y' | 'z', text: string) {
     const n = parseFloat(text)
     if (!Number.isFinite(n)) return
+    onSubChange()
     if (field === 'x') s.x = clampSubCoordX(n, widthM)
     else if (field === 'y') s.y = clampSubCoordY(n, depthM)
     else s.z = clampSubCoordZ(n, ceilM)
@@ -134,16 +181,21 @@
 
   function updateGain(s: SubSpeakerState, text: string) {
     const n = parseFloat(text)
-    if (Number.isFinite(n)) s.subGainDb = clampSubGain(n)
+    if (!Number.isFinite(n)) return
+    onSubChange()
+    s.subGainDb = clampSubGain(n)
   }
 
   function updateDelay(s: SubSpeakerState, text: string) {
     const n = parseFloat(text)
-    if (Number.isFinite(n)) s.subDelayMs = clampSubDelay(n)
+    if (!Number.isFinite(n)) return
+    onSubChange()
+    s.subDelayMs = clampSubDelay(n)
   }
 
   function togglePolarity(s: SubSpeakerState) {
     if (!isPhysical) return
+    onSubChange()
     s.subPolarity = subPolarityOf(s) === 'inverted' ? 'normal' : 'inverted'
   }
 </script>
@@ -211,15 +263,104 @@
           <div class="sub-label">配置プリセット（会場 {widthM}×{depthM} m に最適化）</div>
           <div class="preset-grid">
             {#each SUB_PRESET_LABELS as p (p.id)}
-              <button type="button" class="preset-btn" title={p.hint} onclick={() => applyPreset(p.id)}>
+              <button
+                type="button"
+                class="preset-btn"
+                title={p.hint}
+                disabled={aligning && p.id === 'cardioid'}
+                onclick={() => applyPreset(p.id)}
+              >
                 {p.label}
               </button>
             {/each}
           </div>
-          {#if notice}
-            <div class="notice" role="status">{notice}</div>
+          {#if displayNotice}
+            <div class="notice" class:err={displayNoticeIsError} role="status">{displayNotice}</div>
           {/if}
         </div>
+
+        {#if isPhysical}
+          <div class="timing-box" class:stale={timingStale}>
+            <div class="timing-head">
+              <span class="sub-label">時間合わせ (FOH基準)</span>
+              <button
+                type="button"
+                class="recalc-btn"
+                disabled={aligning}
+                onclick={handleAlignClick}
+              >
+                {aligning ? '計算中…' : '共通遅延を再計算'}
+              </button>
+            </div>
+
+            {#if timingError}
+              <div class="timing-err" role="status">時間合わせ情報を取得できません: {timingError}</div>
+            {:else if !timing}
+              <div class="hint">{timingLoading ? '計算中…' : '表示できる情報はありません。'}</div>
+            {:else}
+              <div class="timing-summary">
+                <span>XO <b>{Math.round(timing.crossoverHz)} Hz</b></span>
+                <span>位相差 <b>{phaseUnavailable ? '--' : formatDeg1(timing.phaseDiffDeg)}</b></span>
+                <span>低下 <b>{phaseUnavailable ? '--' : formatDropDb(timing.dropDb)}</b></span>
+                <span>共通 <b>{formatMs2(timing.commonDelayMs)} ms</b></span>
+                {#if timingLoading}<span class="timing-loading">更新中…</span>{/if}
+              </div>
+
+              {#if guardedNotice}
+                <div class="timing-warn" role="status">{guardedNotice}</div>
+              {/if}
+              {#if currentCancelledNotice}
+                <div class="timing-warn" role="status">{currentCancelledNotice}</div>
+              {/if}
+              {#if cappedNotice}
+                <div class="timing-warn" role="status">{cappedNotice}</div>
+              {/if}
+              {#if driftNotice}
+                <div class="timing-warn" role="status">{driftNotice}</div>
+              {/if}
+
+              {#if timing.units.length > 0}
+                <div class="table-wrap">
+                  <table class="timing-table">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th class="num">設定</th>
+                        <th class="num">自動</th>
+                        <th class="num">実効</th>
+                        <th class="pol">極性</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each timing.units as u (u.id)}
+                        <tr>
+                          <td class="id-cell">{u.id}</td>
+                          <td class="num">{formatMs2(u.configuredMs)}</td>
+                          <td class="num">{formatMs2(u.autoMs)}</td>
+                          <td class="num">{formatMs2(u.effectiveMs)}</td>
+                          <td class="pol" class:inv={u.inverted}>{u.inverted ? '逆相' : '正相'}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+
+              {#if timing.pairs.length > 0}
+                <div class="pair-list">
+                  <div class="pair-title">前後ペア (ms)</div>
+                  {#each timing.pairs as pair (`${pair.frontId}-${pair.rearId}`)}
+                    <div class="pair-row">
+                      <span class="pair-id">{pair.frontId} / {pair.rearId}</span>
+                      <span class="pair-val">実効 {formatMs2(pair.effectiveDiffMs)}</span>
+                      <span class="pair-val muted">間隔 {formatMs2(pair.spacingMs)}</span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
 
         <div class="list-head">
           <span class="sub-label">各台設定（上面図ドラッグと連動）</span>
@@ -411,7 +552,7 @@
     line-height: 1.4;
     color: var(--text);
   }
-  .switch-btn {
+  .switch-btn, .recalc-btn {
     padding: 2px 8px;
     font-size: 11px;
     border-color: var(--accent);
@@ -423,7 +564,85 @@
   .sub-label { font-size: 11px; color: var(--muted); }
   .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
   .preset-btn { padding: 4px 6px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .notice { font-size: 11px; color: var(--ok); line-height: 1.4; }
+  .notice { font-size: 11px; color: var(--ok); line-height: 1.4; word-break: break-word; }
+  .notice.err { color: var(--warn); }
+
+  .timing-box {
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--bg);
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .timing-box.stale { opacity: 0.78; }
+  .timing-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .timing-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .timing-summary b { color: var(--text); font-weight: 600; }
+  .timing-loading { color: var(--accent); }
+  .timing-warn {
+    font-size: 11px;
+    line-height: 1.4;
+    padding: 5px 7px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    color: var(--text);
+    word-break: break-word;
+  }
+  .timing-err {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--danger);
+    word-break: break-word;
+  }
+  .table-wrap { overflow-x: auto; min-width: 0; }
+  .timing-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .timing-table th, .timing-table td {
+    padding: 2px 4px;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+    white-space: nowrap;
+  }
+  .timing-table th { color: var(--muted); font-weight: 500; text-align: left; }
+  .timing-table .num { text-align: right; }
+  .timing-table .pol { text-align: center; }
+  .timing-table .id-cell { color: var(--text); font-weight: 500; }
+  .timing-table td.inv { color: var(--warn); }
+  .pair-list { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .pair-title { color: var(--muted); }
+  .pair-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 2px 4px;
+    border-radius: 3px;
+    background: var(--panel);
+  }
+  .pair-id { color: var(--text); font-weight: 500; }
+  .pair-val { color: var(--text); }
+  .pair-val.muted { color: var(--muted); }
+
   .list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .add-btn { padding: 2px 8px; font-size: 11px; white-space: nowrap; }
   .empty {

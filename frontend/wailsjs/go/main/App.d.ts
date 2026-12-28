@@ -8,6 +8,8 @@ import {venue} from '../models';
 
 export function AddAudioFiles(arg1:Array<string>):Promise<Array<main.SourceInfo>>;
 
+export function AlignSubArray(arg1:project.Project):Promise<main.SubAlignResult>;
+
 export function ApplySoundPreset(arg1:project.Project,arg2:string):Promise<project.Project>;
 
 export function ApplyVenue(arg1:project.Project,arg2:string):Promise<project.Project>;
@@ -63,3 +65,5 @@ export function StartExport(arg1:project.Project,arg2:string):Promise<string>;
 export function StemSeparationAvailable():Promise<boolean>;
 
 export function SubHeatmap(arg1:project.Project,arg2:number,arg3:number,arg4:number):Promise<Array<number>>;
+
+export function SubTiming(arg1:project.Project):Promise<venue.SubTiming>;

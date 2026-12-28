@@ -1,9 +1,19 @@
 <script lang="ts">
-  import type { params } from '../../wailsjs/go/models'
+  import { onDestroy, untrack } from 'svelte'
+  import * as Go from '../../wailsjs/go/main/App'
+  import type { params, project, venue } from '../../wailsjs/go/models'
   import { app } from './store.svelte'
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
   import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath } from './subArray'
+  import { createDebouncedLatest } from './subHeatmap'
+  import {
+    SUB_TIMING_DEBOUNCE_MS,
+    buildSubTimingKey,
+    formatAlignResultNotice,
+    formatPairDiffWarning,
+    guardedReasonLabel,
+  } from './subTiming'
   import { isLineArrayDetailed, isLineArraySingleHorn } from './lineArray'
   import SubArrayEditor from './SubArrayEditor.svelte'
 
@@ -44,6 +54,19 @@
   let presetName = $state('')
   let selectedPreset = $state('')
 
+  // サブ時間合わせの状態(物理モデルのときだけデバウンスして取得する)
+  let timingData = $state<{ key: string; value: venue.SubTiming } | null>(null)
+  let timingLoading = $state(false)
+  let timingError = $state('')
+  let aligning = $state(false)
+  let alignNoticeState = $state.raw<{
+    text: string
+    isError: boolean
+    proj: project.Project
+    key: string
+  } | null>(null)
+  let alignSeq = 0
+
   const groups = $derived(
     Object.keys(GROUPS)
       .map((g) => ({
@@ -57,6 +80,195 @@
   const specPaths = $derived(new Set(app.specs.map((s) => s.path)))
   const subPhysical = $derived(isSubPhysical(app.proj?.sub))
   const subAlignment = $derived(subAlignmentOf(app.proj?.sub))
+
+  const timingKey = $derived.by(() => {
+    if (!app.proj || !subPhysical) return ''
+    return buildSubTimingKey(app.proj)
+  })
+
+  type TimingReq = { key: string; proj: project.Project }
+
+  const timingCtrl = createDebouncedLatest<TimingReq, venue.SubTiming>(
+    SUB_TIMING_DEBOUNCE_MS,
+    (req) => Go.SubTiming(req.proj),
+    {
+      onStart: () => {
+        timingLoading = true
+        timingError = ''
+      },
+      onResult: (value, req) => {
+        if (!subPhysical || req.key !== timingKey) return
+        timingLoading = false
+        timingError = ''
+        timingData = { key: req.key, value }
+      },
+      onError: (err, req) => {
+        if (!subPhysical || req.key !== timingKey) return
+        timingLoading = false
+        timingData = null
+        timingError = err instanceof Error ? err.message : String(err)
+      },
+    },
+  )
+
+  $effect(() => {
+    if (!subPhysical || !timingKey) {
+      timingCtrl.cancel()
+      timingLoading = false
+      timingError = ''
+      timingData = null
+      return
+    }
+    const p = untrack(() => app.proj)
+    if (!p) return
+    const cur = untrack(() => timingData)
+    if (cur && cur.key === timingKey) {
+      timingCtrl.cancel()
+      timingError = ''
+      timingLoading = false
+      return
+    }
+    timingError = ''
+    timingLoading = true
+    const snapProj = untrack(() => $state.snapshot(p) as project.Project)
+    timingCtrl.schedule({ key: timingKey, proj: snapProj })
+  })
+
+  onDestroy(() => {
+    timingCtrl.cancel()
+    alignSeq++
+  })
+
+  const currentTiming = $derived(subPhysical && timingData ? timingData.value : null)
+  const timingStale = $derived(Boolean(timingData && timingData.key !== timingKey))
+  const pairDiffWarning = $derived(
+    subPhysical && currentTiming && !timingError && !timingStale
+      ? formatPairDiffWarning(currentTiming, subAlignment)
+      : null,
+  )
+  const alignNoticeVisible = $derived(
+    Boolean(
+      alignNoticeState &&
+        app.proj === alignNoticeState.proj &&
+        buildSubTimingKey(app.proj) === alignNoticeState.key,
+    ),
+  )
+  const alignNotice = $derived(alignNoticeVisible && alignNoticeState ? alignNoticeState.text : '')
+  const alignNoticeIsError = $derived(alignNoticeVisible && alignNoticeState ? alignNoticeState.isError : false)
+
+  function clearAlignNotice() {
+    alignNoticeState = null
+  }
+
+  function setAlignNotice(proj: project.Project, text: string, isError: boolean) {
+    alignNoticeState = {
+      text,
+      isError,
+      proj,
+      key: buildSubTimingKey(proj),
+    }
+  }
+
+  function bumpAlignSeq(): number {
+    return ++alignSeq
+  }
+
+  function applyAlignedProject(res: { project: project.Project; timing: venue.SubTiming }, target: project.Project) {
+    target.venue.subs = res.project.venue.subs.map((s) => ({ ...s }))
+    target.sub = { ...res.project.sub }
+    const nextKey = buildSubTimingKey(target)
+    timingCtrl.cancel()
+    timingLoading = false
+    timingError = ''
+    timingData = { key: nextKey, value: res.timing }
+  }
+
+  async function alignSubArray(prefix = '共通遅延を再計算しました', notifyGlobal = false) {
+    const startProj = app.proj
+    if (!startProj) return
+    const mine = bumpAlignSeq()
+    const startKey = buildSubTimingKey(startProj)
+    const snapProj = $state.snapshot(startProj) as project.Project
+    aligning = true
+    clearAlignNotice()
+    try {
+      const res = await Go.AlignSubArray(snapProj)
+      if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
+      if (res.timing.guarded) {
+        timingData = { key: startKey, value: res.timing }
+        const msg = formatAlignResultNotice(res.timing, { prefix })
+        setAlignNotice(startProj, msg, true)
+        if (notifyGlobal) app.notify(msg)
+        return
+      }
+      applyAlignedProject(res, startProj)
+      const msg = formatAlignResultNotice(res.timing, { prefix })
+      setAlignNotice(startProj, msg, false)
+      if (notifyGlobal) app.notify(msg)
+    } catch (err) {
+      if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
+      const msg = `共通遅延の計算に失敗しました: ${err instanceof Error ? err.message : String(err)}`
+      setAlignNotice(startProj, msg, true)
+      if (notifyGlobal) app.notify(msg)
+    } finally {
+      if (mine === alignSeq) aligning = false
+    }
+  }
+
+  async function applyCardioidPreset(baseSubs: project.Speaker[], rearDelayMs: number) {
+    const startProj = app.proj
+    if (!startProj) return
+    const mine = bumpAlignSeq()
+    const startKey = buildSubTimingKey(startProj)
+    const snapProj = $state.snapshot(startProj) as project.Project
+    snapProj.venue.subs = baseSubs.map((s) => ({ ...s }))
+    snapProj.sub.model = 'physical'
+    snapProj.sub.alignment = 'manual'
+    aligning = true
+    clearAlignNotice()
+    try {
+      const res = await Go.AlignSubArray(snapProj)
+      if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
+      if (res.timing.guarded) {
+        // ガード時は配置だけを共通遅延なしで反映し、理由を知らせる
+        startProj.venue.subs = baseSubs.map((s) => ({ ...s }))
+        startProj.sub = { ...startProj.sub, model: 'physical', alignment: 'manual' }
+        const reason = guardedReasonLabel(res.timing.guarded)
+        setAlignNotice(
+          startProj,
+          `カーディオイド配置を適用しました（共通遅延なし・前後差 ${rearDelayMs.toFixed(2)} ms・後列反転・手動）${reason ? ` — ${reason}` : ''}`,
+          true,
+        )
+        return
+      }
+      applyAlignedProject(res, startProj)
+      setAlignNotice(
+        startProj,
+        formatAlignResultNotice(res.timing, {
+          prefix: 'カーディオイド配置を適用しました',
+          rearDelayMs,
+        }),
+        false,
+      )
+    } catch (err) {
+      if (mine !== alignSeq || app.proj !== startProj || buildSubTimingKey(app.proj) !== startKey) return
+      startProj.venue.subs = baseSubs.map((s) => ({ ...s }))
+      startProj.sub = { ...startProj.sub, model: 'physical', alignment: 'manual' }
+      const detail = err instanceof Error ? err.message : String(err)
+      setAlignNotice(
+        startProj,
+        `カーディオイド配置を適用しました（共通遅延の計算に失敗したため未補正: ${detail}）`,
+        true,
+      )
+    } finally {
+      if (mine === alignSeq) aligning = false
+    }
+  }
+
+  function invalidateAlign() {
+    bumpAlignSeq()
+    aligning = false
+  }
 
   function isDisabledSpec(spec: params.ParamSpec): boolean {
     return !subPhysical && isSubPhysicalOnlyPath(spec.path)
@@ -87,6 +299,9 @@
   }
 
   function set(spec: params.ParamSpec, v: number | string) {
+    if (spec.path.startsWith('sub.') || spec.path === 'spatial.distanceRolloff') {
+      invalidateAlign()
+    }
     setPath(app.proj, spec.path, v)
   }
 
@@ -107,7 +322,10 @@
 
   async function choosePreset(name: string) {
     selectedPreset = name
-    if (name) await app.applyPreset(name)
+    if (name) {
+      invalidateAlign()
+      await app.applyPreset(name)
+    }
   }
 
   async function savePreset() {
@@ -122,6 +340,10 @@
     if (!selectedInfo || selectedInfo.readOnly) return
     await app.deletePreset(selectedInfo.name)
     selectedPreset = ''
+  }
+
+  function hasVisibleAlignmentSpec(groupSpecs: params.ParamSpec[]): boolean {
+    return groupSpecs.some((s) => s.path === 'sub.alignment')
   }
 </script>
 
@@ -222,6 +444,21 @@
                   各素子の距離・向き・位相差から直接音と初期反射の音色を計算します。到達時刻と方向はアレイ中央が基準です。{#if isLineArraySingleHorn(app.proj?.spatial)}1本のときはホーンと同じ音になります。{/if}
                 </div>
               {/if}
+              {#if spec.path === 'sub.alignment' && pairDiffWarning}
+                <div class="sub-warn" role="status">
+                  <span>{pairDiffWarning.text}</span>
+                  {#if pairDiffWarning.showAlignButton}
+                    <button
+                      type="button"
+                      class="align-btn"
+                      disabled={aligning}
+                      onclick={() => alignSubArray('前後差を保つ整合に切り替えました', true)}
+                    >
+                      {aligning ? '計算中…' : '前後差を保つ整合に切替'}
+                    </button>
+                  {/if}
+                </div>
+              {/if}
             {/each}
             {#if g.id === 'sub'}
               {#if !subPhysical && (specPaths.has('sub.reflectionMix') || specPaths.has('sub.modeMix') || specPaths.has('sub.alignment'))}
@@ -229,11 +466,36 @@
               {:else if subPhysical && subAlignment === 'manual' && specPaths.has('sub.alignment')}
                 <div class="sub-note">手動モード: FOH自動遅延を行わず、各台設定をそのまま適用します。</div>
               {/if}
+              {#if pairDiffWarning && !hasVisibleAlignmentSpec(g.specs)}
+                <div class="sub-warn" role="status">
+                  <span>{pairDiffWarning.text}</span>
+                  {#if pairDiffWarning.showAlignButton}
+                    <button
+                      type="button"
+                      class="align-btn"
+                      disabled={aligning}
+                      onclick={() => alignSubArray('前後差を保つ整合に切り替えました', true)}
+                    >
+                      {aligning ? '計算中…' : '前後差を保つ整合に切替'}
+                    </button>
+                  {/if}
+                </div>
+              {/if}
               <SubArrayEditor
                 hasModelSpec={specPaths.has('sub.model')}
                 hasAlignmentSpec={specPaths.has('sub.alignment')}
                 modelHiddenByAdvanced={specPaths.has('sub.model') && !g.specs.some((s) => s.path === 'sub.model')}
                 alignmentHiddenByAdvanced={specPaths.has('sub.alignment') && !g.specs.some((s) => s.path === 'sub.alignment')}
+                timing={currentTiming}
+                {timingLoading}
+                {timingError}
+                {timingStale}
+                {aligning}
+                externalNotice={alignNotice}
+                externalNoticeIsError={alignNoticeIsError}
+                onAlign={() => alignSubArray('共通遅延を再計算しました', false)}
+                onApplyCardioid={applyCardioidPreset}
+                onSubChange={invalidateAlign}
               />
             {/if}
           {/if}
@@ -261,6 +523,28 @@
   .changed .label { color: var(--text); }
   .inactive { opacity: 0.5; }
   .pa-note, .sub-note { font-size: 11px; color: var(--muted); line-height: 1.4; margin: 4px 0 2px; padding-left: 10px; }
+  .sub-warn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 5px 0 3px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line));
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text);
+  }
+  .align-btn {
+    padding: 2px 8px;
+    font-size: 11px;
+    border-color: var(--accent);
+    background: var(--accent-dim);
+    white-space: nowrap;
+  }
   .dot { position: absolute; left: 0; top: 50%; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: transparent; }
   .changed .dot { background: var(--warn); }
   .unit { color: var(--muted); font-size: 11px; }

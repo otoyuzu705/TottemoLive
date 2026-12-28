@@ -6,6 +6,10 @@ export function AddAudioFiles(arg1) {
   return window['go']['main']['App']['AddAudioFiles'](arg1);
 }
 
+export function AlignSubArray(arg1) {
+  return window['go']['main']['App']['AlignSubArray'](arg1);
+}
+
 export function ApplySoundPreset(arg1, arg2) {
   return window['go']['main']['App']['ApplySoundPreset'](arg1, arg2);
 }
@@ -116,4 +120,8 @@ export function StemSeparationAvailable() {
 
 export function SubHeatmap(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SubHeatmap'](arg1, arg2, arg3, arg4);
+}
+
+export function SubTiming(arg1) {
+  return window['go']['main']['App']['SubTiming'](arg1);
 }
