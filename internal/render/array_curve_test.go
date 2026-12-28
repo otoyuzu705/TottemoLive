@@ -2,10 +2,13 @@ package render
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,10 +76,32 @@ func TestArrayCurveParamsAndLegacy(t *testing.T) {
 		t.Fatalf("-Inf ArrayCurve normalized to %v, want 1", pBad.Spatial.ArrayCurve)
 	}
 
-	// 旧プリセット(arrayCurve なし)適用で 1 になる
+	// 旧プリセット(arrayCurve なし)適用で 1 になる(JSON から arrayCurve を完全に取り除く)
 	dir := t.TempDir()
 	store := &project.PresetStore{UserDir: dir}
-	if err := store.Save("old", project.ExtractSoundPreset(project.New())); err != nil {
+	spBase := project.ExtractSoundPreset(project.New())
+	spBase.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	rawBytes, err := json.Marshal(spBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawBytes, &obj); err != nil {
+		t.Fatal(err)
+	}
+	spatialMap, ok := obj["spatial"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing spatial object in preset JSON")
+	}
+	delete(spatialMap, "arrayCurve")
+	strippedBytes, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(strippedBytes), "arrayCurve") {
+		t.Fatalf("expected stripped preset JSON not to contain arrayCurve: %s", strippedBytes)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "old.json"), strippedBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sp, err := store.Load("old")
@@ -84,7 +109,14 @@ func TestArrayCurveParamsAndLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sp.Spatial.ArrayCurve != 1 {
-		t.Fatalf("loaded preset ArrayCurve=%v, want 1", sp.Spatial.ArrayCurve)
+		t.Fatalf("loaded legacy preset ArrayCurve=%v, want 1", sp.Spatial.ArrayCurve)
+	}
+	cur := project.New()
+	cur.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	cur.Spatial.ArrayCurve = 2.5
+	applied := cur.ApplySoundPreset(sp)
+	if applied.Spatial.ArrayCurve != 1 {
+		t.Fatalf("applied legacy preset ArrayCurve=%v, want 1", applied.Spatial.ArrayCurve)
 	}
 }
 
@@ -165,11 +197,31 @@ func TestMainHeatmapMatchesPlaybackJCurve(t *testing.T) {
 	buf := make([]float64, nFFT)
 
 	testPts := [][2]float64{{0, 5}, {0, 19}, {0, 35}, {0, 65}, {-28, 35}, {28, 35}}
+	gridCells := [][2]int{{10, 1}, {10, 5}, {10, 9}, {10, 17}, {3, 9}, {17, 9}}
+	refPt := fohReference(pr)
 	for _, hz := range []float64{1000, 2000, 4000, 8000} {
 		req.Hz = hz
 		hm, err = MainHeatmapFor(p, req)
 		if err != nil {
 			t.Fatal(err)
+		}
+		refPow, _ := renderDirectImpulsePowersAt(p, pr, refPt[0], refPt[1], hz, fft, buf)
+		refGotDb := powerToDbFloored(refPow, MainHeatmapMinDb)
+		if diff := math.Abs(hm.RefDb - refGotDb); diff > 0.5 {
+			t.Errorf("J-curve hz=%.0f heatmap RefDb=%.3f playback=%.3f diff=%.3f dB > 0.5",
+				hz, hm.RefDb, refGotDb, diff)
+		}
+		for _, cell := range gridCells {
+			c, r := cell[0], cell[1]
+			x := -pr.WidthM/2 + pr.WidthM*float64(c)/float64(req.Cols-1)
+			y := pr.DepthM * float64(r) / float64(req.Rows-1)
+			uncPow, _ := renderDirectImpulsePowersAt(p, pr, x, y, hz, fft, buf)
+			gotDb := powerToDbFloored(uncPow, MainHeatmapMinDb)
+			hmDb := hm.LevelDb[r*req.Cols+c]
+			if diff := math.Abs(hmDb - gotDb); diff > 0.5 {
+				t.Errorf("J-curve hz=%.0f grid(%d,%d) pt=(%.1f,%.1f): hm=%.3f playback=%.3f diff=%.3f dB > 0.5",
+					hz, c, r, x, y, hmDb, gotDb, diff)
+			}
 		}
 		for _, pt := range testPts {
 			pc := p.Clone()
@@ -186,7 +238,6 @@ func TestMainHeatmapMatchesPlaybackJCurve(t *testing.T) {
 			}
 		}
 	}
-	_ = hm
 }
 
 func TestSuggestArrayBehaviorAndDeterminism(t *testing.T) {
@@ -288,7 +339,7 @@ func TestSuggestArrayBehaviorAndDeterminism(t *testing.T) {
 		sOmni.TiltDeg, sOmni.SplayDeg, sOmni.Curve, sOmni.Before.SpreadDb, sOmni.After.SpreadDb,
 		sOmni.After.SpreadDb-sOmni.Before.SpreadDb, sOmni.ChangedMode, sOmni.NoChangeNeeded)
 
-	// 既に詳細ラインアレイで現在の設定が制限外にあっても、提案は悪化しない保証を保つ
+	// 既に詳細ラインアレイで現在の設定が制限外にあっても、提案は制限内かつ有効な区分へ移る(ばらつき増加は許容)
 	pOut := p.Clone()
 	pOut.Spatial.ArraySplayDeg = 42
 	pOut.Spatial.ArrayCurve = 1.1
@@ -299,12 +350,10 @@ func TestSuggestArrayBehaviorAndDeterminism(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sOut.After.SpreadDb > sOut.Before.SpreadDb {
-		t.Fatalf("out-of-bounds detailed suggestion worsened spread: before=%.3f after=%.3f", sOut.Before.SpreadDb, sOut.After.SpreadDb)
+	if sOut.Unavailable || sOut.NoChangeNeeded {
+		t.Fatalf("out-of-bounds detailed suggestion must propose in-bounds candidate: unavailable=%v noChange=%v", sOut.Unavailable, sOut.NoChangeNeeded)
 	}
-	if !sOut.NoChangeNeeded && sOut.After.SpreadDb >= sOut.Before.SpreadDb {
-		t.Fatalf("out-of-bounds detailed suggestion must be NoChangeNeeded when spread does not improve: before=%.3f after=%.3f", sOut.Before.SpreadDb, sOut.After.SpreadDb)
-	}
+	assertArrayAnglesWithinLimits(t, "arena/out-of-bounds", pOut, sOut)
 }
 
 func TestBetterArrayCandOrdering(t *testing.T) {
@@ -420,15 +469,21 @@ func TestSuggestArrayAllVenuesTiming(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 		assertCenterMeanZero(t, id+".Before", res.Before)
-		assertArrayAnglesWithinLimits(t, id, p, res)
-		if !res.NoChangeNeeded && res.After.SpreadDb >= res.Before.SpreadDb {
-			t.Errorf("%s: detailed line array suggestion did not improve SpreadDb: before=%.3f after=%.3f noChange=%v",
-				id, res.Before.SpreadDb, res.After.SpreadDb, res.NoChangeNeeded)
+		if res.Unavailable {
+			t.Fatalf("%s: unexpected Unavailable=true", id)
 		}
-		wantClamped := res.SplayDeg >= arraySuggestMaxSplayDeg ||
-			res.Curve >= arraySuggestMaxCurve
+		assertArrayAnglesWithinLimits(t, id, p, res)
+		pr, _ := venue.Get(id)
+		omniMean := evalOmniCenterMean(p, pr)
+		afterMean := evalProjectCenterMean(res.Project, pr)
+		if afterMean < omniMean-arraySuggestMaxCenterDropDb-1e-9 {
+			t.Errorf("%s: center mean %.2f dB dropped > %.1f dB below omni %.2f dB",
+				id, afterMean, arraySuggestMaxCenterDropDb, omniMean)
+		}
+		wantClamped := !res.NoChangeNeeded && (res.SplayDeg >= arraySuggestMaxSplayDeg ||
+			res.Curve >= arraySuggestMaxCurve)
 		if res.Clamped != wantClamped {
-			t.Errorf("%s: Clamped=%v want %v (splay=%.0f curve=%.1f)", id, res.Clamped, wantClamped, res.SplayDeg, res.Curve)
+			t.Errorf("%s: Clamped=%v want %v (splay=%.0f curve=%.1f noChange=%v)", id, res.Clamped, wantClamped, res.SplayDeg, res.Curve, res.NoChangeNeeded)
 		}
 		// CenterBandSpreadDb が中央の 1k/2k/4k/8k の最大−最小と一致することを確認
 		for label, cov := range map[string]ArrayCoverage{"Before": res.Before, "After": res.After} {
@@ -449,16 +504,291 @@ func TestSuggestArrayAllVenuesTiming(t *testing.T) {
 		c8B, _ := bandCenterFor(res.Before, 8000)
 		c1A, _ := bandCenterFor(res.After, 1000)
 		c8A, _ := bandCenterFor(res.After, 8000)
-		t.Logf("SUGGEST %-10s time=%4dms tilt=%+4.0f° splay=%2.0f° curve=%.1f top=%+5.1f° bot=%+5.1f° spread %.2f -> %.2f dB (Δ=%+.2f) cbs %.2f -> %.2f dB center1k %+.1f->%+.1f center8k %+.1f->%+.1f noChange=%v clamped=%v",
+		t.Logf("SUGGEST %-10s time=%4dms tilt=%+4.0f° splay=%2.0f° curve=%.1f top=%+5.1f° bot=%+5.1f° spread %.2f -> %.2f dB (Δ=%+.2f) cbs %.2f -> %.2f dB cMean=%.2f (omni=%.2f, Δ=%+.2f) center1k %+.1f->%+.1f center8k %+.1f->%+.1f noChange=%v clamped=%v",
 			id, elapsed.Milliseconds(), res.TiltDeg, res.SplayDeg, res.Curve,
 			res.TiltDeg+res.SplayDeg*0.5, res.TiltDeg-res.SplayDeg*0.5,
 			res.Before.SpreadDb, res.After.SpreadDb, res.After.SpreadDb-res.Before.SpreadDb,
 			res.Before.CenterBandSpreadDb, res.After.CenterBandSpreadDb,
+			afterMean, omniMean, afterMean-omniMean,
 			c1B, c1A, c8B, c8A,
 			res.NoChangeNeeded, res.Clamped)
 		if res.After.CenterBandSpreadDb > arraySuggestMaxCenterBandSpreadDb {
 			t.Errorf("%s: center band spread=%.2f dB > %.1f dB", id, res.After.CenterBandSpreadDb, arraySuggestMaxCenterBandSpreadDb)
 		}
+	}
+}
+
+func evalOmniCenterMean(p project.Project, pr venue.Preset) float64 {
+	pc := p.Clone()
+	pc.Normalize()
+	pc.Spatial.PaDirectivity = spatial.DirectivityOmni
+	return evalProjectCenterMean(pc, pr)
+}
+
+func evalProjectCenterMean(p project.Project, pr venue.Preset) float64 {
+	pc := p.Clone()
+	pc.Normalize()
+	env := newArrayEvalEnv(pc, pr)
+	bm := newArrayBandModels(paDirectivityFor(pc.Spatial))
+	sum := 0.0
+	for bi := range arraySuggestBandsHz {
+		sum += env.evalPointBandDb(env.centerPt, bm.models, bm.ws, bi, nil)
+	}
+	return sum / float64(len(arraySuggestBandsHz))
+}
+
+func TestSuggestArraySpreadDbIndependent(t *testing.T) {
+	p := project.New()
+	p, _ = venue.Apply(p, "arena")
+	p.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	p.Spatial.ArrayElements = 8
+	p.Spatial.ArrayLengthM = 2.4
+	p.Spatial.ArraySplayDeg = 20
+	p.Spatial.ArrayCurve = 2.0
+	p.Normalize()
+	pr, _ := venue.Get("arena")
+	env := newArrayEvalEnv(p, pr)
+	dir := paDirectivityFor(p.Spatial)
+	cov, _ := env.evalCoverage(dir, nil, nil)
+
+	// evalPointBandDb 経由で 4帯域 × 24点 の dB を独立に計算し、総平均の1.0倍を引いた RMS を求める
+	bm := newArrayBandModels(dir)
+	vals := make([]float64, 0, len(arraySuggestBandsHz)*len(arraySuggestDepthFracs)*len(arraySuggestWidthFactors))
+	sum := 0.0
+	for bi := range arraySuggestBandsHz {
+		for _, yf := range arraySuggestDepthFracs {
+			y := yf * pr.DepthM
+			for _, xf := range arraySuggestWidthFactors {
+				pt := arrayEvalPoint{x: xf * pr.WidthM, y: y}
+				db := env.evalPointBandDb(pt, bm.models, bm.ws, bi, nil)
+				vals = append(vals, db)
+				sum += db
+			}
+		}
+	}
+	mean := sum / float64(len(vals))
+	sq := 0.0
+	for _, v := range vals {
+		d := v - mean
+		sq += d * d
+	}
+	wantSpread := math.Sqrt(sq / float64(len(vals)))
+	if diff := math.Abs(cov.SpreadDb - wantSpread); diff > 1e-9 {
+		t.Fatalf("SpreadDb mismatch: got=%.12f want=%.12f diff=%g", cov.SpreadDb, wantSpread, diff)
+	}
+}
+
+func TestSuggestArrayCenterLevelFloor(t *testing.T) {
+	type combo struct {
+		venue string
+		elems int
+		lenM  float64
+	}
+	var combos []combo
+	if os.Getenv("TOTTEMOLIVE_LONG_TESTS") != "" {
+		for _, v := range []string{"club", "livehouse", "hall", "arena", "outdoor", "dome"} {
+			for _, n := range []int{2, 3, 8, 16} {
+				for _, l := range []float64{1.0, 2.4, 5.0} {
+					combos = append(combos, combo{v, n, l})
+				}
+			}
+		}
+	} else {
+		// 代表組(指摘された arena 素子2・2.4m を必ず含む)
+		combos = []combo{
+			{"club", 2, 1.0},
+			{"club", 8, 2.4},
+			{"livehouse", 3, 2.4},
+			{"hall", 2, 2.4},
+			{"hall", 16, 5.0},
+			{"arena", 2, 2.4},
+			{"arena", 3, 1.0},
+			{"arena", 8, 2.4},
+			{"arena", 16, 5.0},
+			{"outdoor", 2, 5.0},
+			{"outdoor", 8, 2.4},
+			{"dome", 2, 2.4},
+			{"dome", 8, 2.4},
+		}
+	}
+	for _, tc := range combos {
+		p := project.New()
+		p, _ = venue.Apply(p, tc.venue)
+		p.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+		p.Spatial.ArrayElements = tc.elems
+		p.Spatial.ArrayLengthM = tc.lenM
+		p.Spatial.ArraySplayDeg = 4
+		p.Spatial.ArrayCurve = 1.0
+		p.Normalize()
+		pr, _ := venue.Get(tc.venue)
+		omniMean := evalOmniCenterMean(p, pr)
+
+		res, err := SuggestArray(context.Background(), p)
+		if err != nil {
+			t.Fatalf("%s n=%d L=%.1f: %v", tc.venue, tc.elems, tc.lenM, err)
+		}
+		if res.Unavailable {
+			if res.NoChangeNeeded {
+				t.Errorf("%s n=%d L=%.1f: Unavailable must have NoChangeNeeded=false", tc.venue, tc.elems, tc.lenM)
+			}
+			if !reflect.DeepEqual(res.Project, p) {
+				t.Errorf("%s n=%d L=%.1f: Unavailable must keep original Project", tc.venue, tc.elems, tc.lenM)
+			}
+			continue
+		}
+		afterMean := evalProjectCenterMean(res.Project, pr)
+		drop := omniMean - afterMean
+		if drop > arraySuggestMaxCenterDropDb+1e-9 {
+			t.Errorf("%s n=%d L=%.1f: center drop %.2f dB > 6.0 dB (tilt=%+.0f° splay=%.0f° curve=%.1f after=%.2f omni=%.2f)",
+				tc.venue, tc.elems, tc.lenM, drop, res.TiltDeg, res.SplayDeg, res.Curve, afterMean, omniMean)
+		}
+		assertArrayAnglesWithinLimits(t, tc.venue, p, res)
+	}
+}
+
+func TestSuggestArrayUnavailableAndNoChange(t *testing.T) {
+	// 1) 耳の高さ == スピーカー高さ -> Unavailable=true
+	pEq := project.New()
+	pEq, _ = venue.Apply(pEq, "arena")
+	pEq.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pEq.Listener.Z = pEq.Venue.Speakers[0].Z
+	pEq.Normalize()
+	resEq, err := SuggestArray(context.Background(), pEq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resEq.Unavailable || resEq.NoChangeNeeded || !reflect.DeepEqual(resEq.Project, pEq) {
+		t.Fatalf("expected Unavailable when listener.Z == speaker.Z: unavail=%v noChange=%v", resEq.Unavailable, resEq.NoChangeNeeded)
+	}
+
+	// 2) 耳の高さ > スピーカー高さ -> Unavailable=true
+	pHi := pEq.Clone()
+	pHi.Listener.Z = pHi.Venue.Speakers[0].Z + 2.0
+	pHi.Normalize()
+	resHi, err := SuggestArray(context.Background(), pHi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resHi.Unavailable || resHi.NoChangeNeeded || !reflect.DeepEqual(resHi.Project, pHi) {
+		t.Fatalf("expected Unavailable when listener.Z > speaker.Z: unavail=%v noChange=%v", resHi.Unavailable, resHi.NoChangeNeeded)
+	}
+
+	// 3) スピーカーが客席後方の高い位置(角度制限を満たす候補なし) -> Unavailable=true
+	pRear := project.New()
+	pRear, _ = venue.Apply(pRear, "arena")
+	pRear.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	for i := range pRear.Venue.Speakers {
+		pRear.Venue.Speakers[i].Y = 65
+		pRear.Venue.Speakers[i].Z = 20
+	}
+	pRear.Normalize()
+	resRear, err := SuggestArray(context.Background(), pRear)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resRear.Unavailable || resRear.NoChangeNeeded || !reflect.DeepEqual(resRear.Project, pRear) {
+		t.Fatalf("expected Unavailable for high rear speaker: unavail=%v noChange=%v", resRear.Unavailable, resRear.NoChangeNeeded)
+	}
+
+	// 4) 現在がレベル条件を満たさない(アリーナ 素子2・全長2.4m、傾き-46°/開き角0°、中央平均-27dB) ->
+	//    ばらつきが増えても有効な案を提案する
+	pLow := project.New()
+	pLow, _ = venue.Apply(pLow, "arena")
+	pLow.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pLow.Spatial.ArrayElements = 2
+	pLow.Spatial.ArrayLengthM = 2.4
+	pLow.Spatial.ArraySplayDeg = 0
+	pLow.Spatial.ArrayCurve = 1.0
+	for i := range pLow.Venue.Speakers {
+		pLow.Venue.Speakers[i].AimTiltDeg = -46
+	}
+	pLow.Normalize()
+	prArena, _ := venue.Get("arena")
+	omniArena := evalOmniCenterMean(pLow, prArena)
+	lowMean := evalProjectCenterMean(pLow, prArena)
+	if lowMean >= omniArena-arraySuggestMaxCenterDropDb {
+		t.Fatalf("expected test fixture to fail -6 dB level condition: low=%.2f omni=%.2f", lowMean, omniArena)
+	}
+	resLow, err := SuggestArray(context.Background(), pLow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resLow.Unavailable || resLow.NoChangeNeeded {
+		t.Fatalf("expected valid proposal for low-level fixture: unavail=%v noChange=%v", resLow.Unavailable, resLow.NoChangeNeeded)
+	}
+	afterLowMean := evalProjectCenterMean(resLow.Project, prArena)
+	if afterLowMean < omniArena-arraySuggestMaxCenterDropDb-1e-9 {
+		t.Fatalf("proposed level still below -6 dB: after=%.2f omni=%.2f", afterLowMean, omniArena)
+	}
+
+	// 5) 角度制限の 0.5° 余裕判定:
+	//    最適案を基準に、最後列の角度を超える tilt を +0.3° と +1.0° で確認する
+	pBase := project.New()
+	pBase, _ = venue.Apply(pBase, "arena")
+	pBase.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pBase.Spatial.ArrayElements = 8
+	pBase.Spatial.ArrayLengthM = 2.4
+	baseSug, err := SuggestArray(context.Background(), pBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 上端が topLimitDeg のちょうど +0.3° (余裕内) -> 改善 < 0.1 dB なら NoChangeNeeded=true のままになるケースを確認
+	avgY, avgZ := 0.0, 0.0
+	for _, s := range baseSug.Project.Venue.Speakers {
+		avgY += s.Y
+		avgZ += s.Z
+	}
+	avgY /= float64(len(baseSug.Project.Venue.Speakers))
+	avgZ /= float64(len(baseSug.Project.Venue.Speakers))
+	vRearDeg := math.Atan2(baseSug.Project.Listener.Z-avgZ, prArena.DepthM-avgY) * 180 / math.Pi
+	// 最適案が制限内にある状態で、傾きを制限超過 +0.3° / +1.0° にずらす
+	pMarginOk := baseSug.Project.Clone()
+	for i := range pMarginOk.Venue.Speakers {
+		pMarginOk.Venue.Speakers[i].AimTiltDeg = vRearDeg + 0.3
+	}
+	pMarginOut := baseSug.Project.Clone()
+	for i := range pMarginOut.Venue.Speakers {
+		pMarginOut.Venue.Speakers[i].AimTiltDeg = vRearDeg + 1.0
+	}
+	// 1.0° 超過は必ず提案する(NoChangeNeeded=false)
+	resMarginOut, err := SuggestArray(context.Background(), pMarginOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resMarginOut.NoChangeNeeded || resMarginOut.Unavailable {
+		t.Fatalf("expected proposal when tilt exceeds rear by 1.0° (outside 0.5° margin): noChange=%v unavail=%v",
+			resMarginOut.NoChangeNeeded, resMarginOut.Unavailable)
+	}
+	// 0.3° 超過でかつレベル・帯域差 OK なら、改善が 0.1 dB 未満のときは NoChangeNeeded=true(余裕が効いている)
+	resMarginOk, err := SuggestArray(context.Background(), pMarginOk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resMarginOk.Before.CenterBandSpreadDb <= arraySuggestMaxCenterBandSpreadDb &&
+		evalProjectCenterMean(pMarginOk, prArena) >= omniArena-arraySuggestMaxCenterDropDb &&
+		resMarginOk.ImprovementDb < arraySuggestNoChangeDb &&
+		!resMarginOk.NoChangeNeeded {
+		t.Errorf("expected NoChangeNeeded=true within 0.5° angle margin (Δ=%.3f dB)", resMarginOk.ImprovementDb)
+	}
+
+	// 6) 現在が帯域差 > 3 dB のときは「十分です」(NoChangeNeeded=true)を絶対に返さない
+	pBadCbs := project.New()
+	pBadCbs, _ = venue.Apply(pBadCbs, "arena")
+	pBadCbs.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pBadCbs.Spatial.ArrayElements = 8
+	pBadCbs.Spatial.ArrayLengthM = 2.4
+	pBadCbs.Spatial.ArraySplayDeg = 4
+	pBadCbs.Spatial.ArrayCurve = 1.0
+	for i := range pBadCbs.Venue.Speakers {
+		pBadCbs.Venue.Speakers[i].AimTiltDeg = -20
+	}
+	pBadCbs.Normalize()
+	resBadCbs, err := SuggestArray(context.Background(), pBadCbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resBadCbs.Before.CenterBandSpreadDb > arraySuggestMaxCenterBandSpreadDb && resBadCbs.NoChangeNeeded {
+		t.Fatalf("must not return NoChangeNeeded when current CenterBandSpreadDb=%.2f > 3.0", resBadCbs.Before.CenterBandSpreadDb)
 	}
 }
 
@@ -524,6 +854,12 @@ func TestSuggestArrayExhaustiveComparison(t *testing.T) {
 			}
 		}
 
+		omniDir := baseDir
+		omniDir.Mode = spatial.DirectivityOmni
+		omniBM := newArrayBandModels(omniDir)
+		_, _, omniCenterMean := env.evalMetrics(omniBM.models, omniBM.ws, nil)
+		minCenterMean := omniCenterMean - arraySuggestMaxCenterDropDb
+
 		t0 := time.Now()
 		allRes, err := evalArrayPairBatch(context.Background(), &env, baseDir, keys, func(k arrayCandKey) []float64 {
 			tLo, tHi, ok := tiltRange(float64(k.splay))
@@ -535,7 +871,7 @@ func TestSuggestArrayExhaustiveComparison(t *testing.T) {
 				out = append(out, float64(t))
 			}
 			return out
-		}, runtime.GOMAXPROCS(0))
+		}, minCenterMean, runtime.GOMAXPROCS(0))
 		if err != nil {
 			t.Fatalf("%s exhaustive: %v", id, err)
 		}
@@ -569,12 +905,23 @@ func TestSuggestArrayExhaustiveComparison(t *testing.T) {
 			spread:           sug.After.SpreadDb,
 			centerBandSpread: sug.After.CenterBandSpreadDb,
 		}
+		dSpread := sugCand.spread - best.spread
+		dCBS := sugCand.centerBandSpread - best.centerBandSpread
+		dScore := arrayCandScore(sugCand) - arrayCandScore(best)
 		t.Logf("EXHAUST %-10s time=%5dms pairs=%d evals=%d feasiblePairs=%d minCBS=%.3f (at tilt=%+.0f° splay=%.0f° curve=%.1f spread=%.3f) | best: tilt=%+.0f° splay=%.0f° curve=%.1f spread=%.3f cbs=%.3f score=%.3f | search: tilt=%+.0f° splay=%.0f° curve=%.1f spread=%.3f cbs=%.3f score=%.3f noChange=%v | diff: dSpread=%+.3f dCBS=%+.3f dScore=%+.3f",
 			id, elapsed.Milliseconds(), len(keys), evalCount, feasiblePairs,
 			minCBS, minCBSCand.tilt, minCBSCand.splay, minCBSCand.curve, minCBSCand.spread,
 			best.tilt, best.splay, best.curve, best.spread, best.centerBandSpread, arrayCandScore(best),
 			sugCand.tilt, sugCand.splay, sugCand.curve, sugCand.spread, sugCand.centerBandSpread, arrayCandScore(sugCand), sug.NoChangeNeeded,
-			sugCand.spread-best.spread, sugCand.centerBandSpread-best.centerBandSpread, arrayCandScore(sugCand)-arrayCandScore(best))
+			dSpread, dCBS, dScore)
+		bestFeas := best.centerBandSpread <= arraySuggestMaxCenterBandSpreadDb
+		sugFeas := sugCand.centerBandSpread <= arraySuggestMaxCenterBandSpreadDb
+		if bestFeas && !sugFeas {
+			t.Errorf("%s exhaustive: search missed feasible solution (best cbs=%.3f, search cbs=%.3f)", id, best.centerBandSpread, sugCand.centerBandSpread)
+		}
+		if dScore > 0.5 {
+			t.Errorf("%s exhaustive: search score differs from optimum by %.3f dB > 0.5 dB", id, dScore)
+		}
 	}
 }
 

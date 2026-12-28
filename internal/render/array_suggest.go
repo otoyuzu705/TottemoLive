@@ -21,6 +21,8 @@ const (
 	arraySuggestMinCurve              = 1.0
 	arraySuggestMaxCurve              = 4.0
 	arraySuggestMaxCenterBandSpreadDb = 3.0
+	arraySuggestMaxCenterDropDb       = 6.0
+	arraySuggestAngleMarginDeg        = 0.5
 	arraySuggestNoChangeDb            = 0.1
 	arraySuggestCoarseTopCount        = 3
 )
@@ -57,6 +59,7 @@ type ArraySuggestion struct {
 	After          ArrayCoverage   `json:"after"`
 	ChangedMode    bool            `json:"changedMode"`
 	NoChangeNeeded bool            `json:"noChangeNeeded"`
+	Unavailable    bool            `json:"unavailable"`
 	ImprovementDb  float64         `json:"improvementDb"`
 	Clamped        bool            `json:"clamped"`
 }
@@ -191,7 +194,7 @@ func (e *arrayEvalEnv) evalPointBandDb(pt arrayEvalPoint, models []*spatial.Dire
 // refCenterMean が nil のときは自身の全帯域平均を 0 dB 基準とし、その値を第2戻り値で返す。
 func (e *arrayEvalEnv) evalCoverage(dir spatial.DirectivityParams, tiltOverride *float64, refCenterMean *float64) (ArrayCoverage, float64) {
 	bm := newArrayBandModels(dir)
-	spread, centerBandSpread := e.evalMetrics(bm.models, bm.ws, tiltOverride)
+	spread, centerBandSpread, _ := e.evalMetrics(bm.models, bm.ws, tiltOverride)
 	nBand := len(arraySuggestBandsHz)
 	centerRaw := make([]float64, nBand)
 	frontRaw := make([]float64, nBand)
@@ -229,17 +232,18 @@ func (e *arrayEvalEnv) evalCoverage(dir spatial.DirectivityParams, tiltOverride 
 	return ArrayCoverage{SpreadDb: spread, CenterBandSpreadDb: centerBandSpread, Bands: bands}, centerMean
 }
 
-// evalMetrics は 1k/2k/4k/8k Hz × 客席24点の dB から全帯域・全点の総平均を引いた残差の RMS (spread)
-// と、中央の席の 1k/2k/4k/8k の最大−最小 (centerBandSpread) を返す。
+// evalMetrics は 1k/2k/4k/8k Hz × 客席24点の dB から全帯域・全点の総平均を引いた残差の RMS (spread)、
+// 中央の席の 1k/2k/4k/8k の最大−最小 (centerBandSpread)、中央の席の平均レベル (centerMean) を返す。
 // 場所の差と音色(帯域間の傾き)の差の両方を評価する。総平均を引くため、詳細ラインアレイの
 // 開き角の違いによる絶対レベル差(γ=1 基準化由来)は比較しない。
-func (e *arrayEvalEnv) evalMetrics(models []*spatial.DirectBandModel, ws []*spatial.DirectBandWorkspace, tiltOverride *float64) (spread, centerBandSpread float64) {
+func (e *arrayEvalEnv) evalMetrics(models []*spatial.DirectBandModel, ws []*spatial.DirectBandWorkspace, tiltOverride *float64) (spread, centerBandSpread, centerMean float64) {
 	nSpk := len(e.spks)
 	nPt := len(e.points)
 	nTotal := len(arraySuggestBandsHz) * nPt
 	dbBuf := make([]float64, nTotal)
 
 	sumDb := 0.0
+	cSum := 0.0
 	cMin := math.Inf(1)
 	cMax := math.Inf(-1)
 	for bi := range arraySuggestBandsHz {
@@ -266,6 +270,7 @@ func (e *arrayEvalEnv) evalMetrics(models []*spatial.DirectBandModel, ws []*spat
 			dbBuf[base+pi] = db
 			sumDb += db
 			if pi == e.centerPtIdx {
+				cSum += db
 				if db < cMin {
 					cMin = db
 				}
@@ -282,9 +287,9 @@ func (e *arrayEvalEnv) evalMetrics(models []*spatial.DirectBandModel, ws []*spat
 		sumSq += d * d
 	}
 	if e.centerPtIdx < 0 {
-		return math.Sqrt(sumSq / float64(nTotal)), 0
+		return math.Sqrt(sumSq / float64(nTotal)), 0, 0
 	}
-	return math.Sqrt(sumSq / float64(nTotal)), cMax - cMin
+	return math.Sqrt(sumSq / float64(nTotal)), cMax - cMin, cSum / float64(len(arraySuggestBandsHz))
 }
 
 func localAnglesFromDiff(dx, dy, dz float64, aim spatial.SpeakerAim) (hDeg, vDeg float64) {
@@ -311,6 +316,17 @@ type arrayCandResult struct {
 	tilt             float64
 	spread           float64
 	centerBandSpread float64
+	centerMean       float64
+}
+
+func arrayCandTier(levelOk, angleOk, cbsOk bool) int {
+	if !levelOk || !angleOk {
+		return 2
+	}
+	if !cbsOk {
+		return 1
+	}
+	return 0
 }
 
 func arrayCandScore(c arrayCandResult) float64 {
@@ -382,7 +398,7 @@ func roundInt(v float64) int {
 	return int(math.Round(v))
 }
 
-func evalArrayPairBatch(ctx context.Context, env *arrayEvalEnv, baseDir spatial.DirectivityParams, keys []arrayCandKey, tiltsFor func(arrayCandKey) []float64, workers int) ([]arrayCandResult, error) {
+func evalArrayPairBatch(ctx context.Context, env *arrayEvalEnv, baseDir spatial.DirectivityParams, keys []arrayCandKey, tiltsFor func(arrayCandKey) []float64, minCenterMean float64, workers int) ([]arrayCandResult, error) {
 	if workers < 1 {
 		workers = 1
 	}
@@ -447,8 +463,11 @@ func evalArrayPairBatch(ctx context.Context, env *arrayEvalEnv, baseDir spatial.
 						return
 					}
 					t := tilt
-					sp, cbs := env.evalMetrics(bm.models, bm.ws, &t)
-					cand := arrayCandResult{splay: splay, curve: curve, tilt: t, spread: sp, centerBandSpread: cbs}
+					sp, cbs, cm := env.evalMetrics(bm.models, bm.ws, &t)
+					if cm < minCenterMean {
+						continue
+					}
+					cand := arrayCandResult{splay: splay, curve: curve, tilt: t, spread: sp, centerBandSpread: cbs, centerMean: cm}
 					if betterArrayCand(cand, best) {
 						best = cand
 					}
@@ -496,6 +515,13 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 	before, beforeCenterMean := env.evalCoverage(beforeDir, nil, nil)
 	changedMode := orig.Spatial.PaDirectivity != spatial.DirectivityLineArrayDetailed
 
+	// 同じ配置・同じ距離減衰と空気吸収で無指向にした場合の客席中央 1〜8 kHz 平均レベル
+	omniDir := beforeDir
+	omniDir.Mode = spatial.DirectivityOmni
+	omniBM := newArrayBandModels(omniDir)
+	_, _, omniCenterMean := env.evalMetrics(omniBM.models, omniBM.ws, nil)
+	minCenterMean := omniCenterMean - arraySuggestMaxCenterDropDb
+
 	// 現在の平均傾き・開き角・集中(丸め済み)を候補として計算(制限内なら格子に含める)
 	avgTilt, avgY, avgZ := 0.0, 0.0, 0.0
 	for _, s := range orig.Venue.Speakers {
@@ -507,6 +533,58 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 	avgTilt *= invSpk
 	avgY *= invSpk
 	avgZ *= invSpk
+
+	noChangeResult := func() ArraySuggestion {
+		return ArraySuggestion{
+			Project:        orig,
+			TiltDeg:        avgTilt,
+			SplayDeg:       orig.Spatial.ArraySplayDeg,
+			Curve:          orig.Spatial.ArrayCurve,
+			Before:         before,
+			After:          before,
+			ChangedMode:    false,
+			NoChangeNeeded: true,
+			Unavailable:    false,
+			ImprovementDb:  0,
+			Clamped:        false,
+		}
+	}
+	noImprovementResult := func() ArraySuggestion {
+		return ArraySuggestion{
+			Project:        orig,
+			TiltDeg:        avgTilt,
+			SplayDeg:       orig.Spatial.ArraySplayDeg,
+			Curve:          orig.Spatial.ArrayCurve,
+			Before:         before,
+			After:          before,
+			ChangedMode:    false,
+			NoChangeNeeded: false,
+			Unavailable:    false,
+			ImprovementDb:  0,
+			Clamped:        false,
+		}
+	}
+	unavailableResult := func() ArraySuggestion {
+		return ArraySuggestion{
+			Project:        orig,
+			TiltDeg:        avgTilt,
+			SplayDeg:       orig.Spatial.ArraySplayDeg,
+			Curve:          orig.Spatial.ArrayCurve,
+			Before:         before,
+			After:          before,
+			ChangedMode:    false,
+			NoChangeNeeded: false,
+			Unavailable:    true,
+			ImprovementDb:  0,
+			Clamped:        false,
+		}
+	}
+
+	// 耳の高さがスピーカー以上の場合は提案不可とする
+	if orig.Listener.Z >= avgZ {
+		return unavailableResult(), nil
+	}
+
 	curTilt := clampF(math.Round(avgTilt), arraySuggestMinTiltDeg, arraySuggestMaxTiltDeg)
 	curSplay := int(clampF(math.Round(orig.Spatial.ArraySplayDeg), arraySuggestMinSplayDeg, arraySuggestMaxSplayDeg))
 	curCurve := int(clampF(math.Round(orig.Spatial.ArrayCurve*10), 10, 40))
@@ -542,20 +620,23 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 		}
 		return tLo, tHi, true
 	}
-
-	noChangeResult := func() ArraySuggestion {
-		return ArraySuggestion{
-			Project:        orig,
-			TiltDeg:        avgTilt,
-			SplayDeg:       orig.Spatial.ArraySplayDeg,
-			Curve:          orig.Spatial.ArrayCurve,
-			Before:         before,
-			After:          before,
-			ChangedMode:    false,
-			NoChangeNeeded: true,
-			ImprovementDb:  0,
-			Clamped:        false,
+	withinAngleLimits := func(tiltDeg, splayDeg, margin float64) bool {
+		if splayDeg < arraySuggestMinSplayDeg-margin || splayDeg > arraySuggestMaxSplayDeg+margin {
+			return false
 		}
+		if tiltDeg < arraySuggestMinTiltDeg-margin || tiltDeg > arraySuggestMaxTiltDeg+margin {
+			return false
+		}
+		if tiltDeg > vRearDeg+margin {
+			return false
+		}
+		if tiltDeg+splayDeg*0.5 > topLimitDeg+margin {
+			return false
+		}
+		if tiltDeg-splayDeg*0.5 < bottomLimitDeg-margin {
+			return false
+		}
+		return true
 	}
 
 	baseDir := beforeDir
@@ -583,9 +664,9 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 			coarseKeys = append(coarseKeys, curKey)
 		}
 	}
-	// 上下端の角度制限を満たす候補が無い場合は変更不要として元の設定を返す
+	// 上下端の角度制限を満たす候補が無い場合は提案不可として元の設定を返す
 	if len(coarseKeys) == 0 {
-		return noChangeResult(), nil
+		return unavailableResult(), nil
 	}
 
 	coarseRes, err := evalArrayPairBatch(ctx, &env, baseDir, coarseKeys, func(k arrayCandKey) []float64 {
@@ -604,7 +685,7 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 			out = append(out, curTilt)
 		}
 		return out
-	}, workers)
+	}, minCenterMean, workers)
 	if err != nil {
 		return ArraySuggestion{}, err
 	}
@@ -612,6 +693,9 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 	// 上位候補(決定的な並び順)を中探索の種にする
 	ranked := append([]arrayCandResult(nil), coarseRes...)
 	sort.Slice(ranked, func(i, j int) bool { return betterArrayCand(ranked[i], ranked[j]) })
+	if len(ranked) == 0 || math.IsInf(ranked[0].spread, 1) {
+		return unavailableResult(), nil
+	}
 	topK := min(arraySuggestCoarseTopCount, len(ranked))
 
 	// 2) 中探索(上位候補の周りを splay 2° / curve 0.2 / tilt 2° 刻み)
@@ -665,7 +749,7 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 			out = append(out, float64(b[1]))
 		}
 		return out
-	}, workers)
+	}, minCenterMean, workers)
 	if err != nil {
 		return ArraySuggestion{}, err
 	}
@@ -698,7 +782,7 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 			out = append(out, float64(t))
 		}
 		return out
-	}, workers)
+	}, minCenterMean, workers)
 	if err != nil {
 		return ArraySuggestion{}, err
 	}
@@ -720,7 +804,7 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 		}
 	}
 	if math.IsInf(best.spread, 1) {
-		return noChangeResult(), nil
+		return unavailableResult(), nil
 	}
 
 	// 最終丸め(1°, 1°, 0.1)と After の再計算
@@ -731,12 +815,43 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 	afterDir := baseDir
 	afterDir.ArraySplayDeg = finalSplay
 	afterDir.ArrayCurve = finalCurve
-	after, _ := env.evalCoverage(afterDir, &finalTilt, &beforeCenterMean)
+	after, afterCenterMean := env.evalCoverage(afterDir, &finalTilt, &beforeCenterMean)
+
+	if afterCenterMean < minCenterMean-1e-9 {
+		return unavailableResult(), nil
+	}
 
 	improvement := before.SpreadDb - after.SpreadDb
-	// 詳細ラインアレイのときは現在より SpreadDb が良くならない案は出さない(他モードからは最良案を提案する)
-	if !changedMode && after.SpreadDb >= before.SpreadDb {
-		return noChangeResult(), nil
+	// 詳細ラインアレイのときは現在と提案を同じ区分(レベル・角度制限・帯域差3 dB以内)で比べる。
+	// 現在が満たさない条件を提案が満たすならばらつきが増えても提案し、
+	// 同じ区分ならば SpreadDb が 0.1 dB 以上良くなるときだけ提案する。
+	// 「十分です」(NoChangeNeeded=true)は現在がすべての条件を満たすときだけ返す。
+	if !changedMode {
+		curLevelOk := beforeCenterMean >= minCenterMean
+		curAngleOk := true
+		for _, s := range orig.Venue.Speakers {
+			if !withinAngleLimits(s.AimTiltDeg, orig.Spatial.ArraySplayDeg, arraySuggestAngleMarginDeg) {
+				curAngleOk = false
+				break
+			}
+		}
+		curCbsOk := before.CenterBandSpreadDb <= arraySuggestMaxCenterBandSpreadDb
+		curTier := arrayCandTier(curLevelOk, curAngleOk, curCbsOk)
+
+		propLevelOk := afterCenterMean >= minCenterMean-1e-9
+		propAngleOk := withinAngleLimits(finalTilt, finalSplay, 0)
+		propCbsOk := after.CenterBandSpreadDb <= arraySuggestMaxCenterBandSpreadDb
+		propTier := arrayCandTier(propLevelOk, propAngleOk, propCbsOk)
+
+		if propTier > curTier {
+			return noImprovementResult(), nil
+		}
+		if propTier == curTier && improvement < arraySuggestNoChangeDb {
+			if curTier == 0 {
+				return noChangeResult(), nil
+			}
+			return noImprovementResult(), nil
+		}
 	}
 
 	out := orig.Clone()
@@ -760,7 +875,8 @@ func suggestArrayWithWorkers(ctx context.Context, p project.Project, workers int
 		Before:         before,
 		After:          after,
 		ChangedMode:    changedMode,
-		NoChangeNeeded: !changedMode && improvement < arraySuggestNoChangeDb,
+		NoChangeNeeded: false,
+		Unavailable:    false,
 		ImprovementDb:  improvement,
 		Clamped:        clamped,
 	}, nil

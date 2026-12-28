@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// originalCircularArcElemPos は変更前の円弧計算式の写し(ビット一致検証用)。
-func originalCircularArcElemPos(n int, lengthM, splayDeg float64, i int) (pf, pu, alpha float64) {
+// circularArcElemPosFormula は円弧配置の解析式(γ=1 の幾何確認用)。
+func circularArcElemPosFormula(n int, lengthM, splayDeg float64, i int) (pf, pu, alpha float64) {
 	splayRad := math.Min(math.Max(finiteOr(splayDeg, 0), 0), 170) * math.Pi / 180
 	invN := 1.0 / float64(n)
 	u := (float64(i)+0.5)*invN - 0.5
@@ -38,11 +38,11 @@ func TestArrayCurveGamma1BitIdentical(t *testing.T) {
 		t.Fatalf("len mismatch: %d vs %d", len(elems0), len(elems1))
 	}
 	for i := range elems0 {
-		pf, pu, alpha := originalCircularArcElemPos(8, 2.4, 12, i)
+		pf, pu, alpha := circularArcElemPosFormula(8, 2.4, 12, i)
 		if math.Float64bits(elems1[i].pf) != math.Float64bits(pf) ||
 			math.Float64bits(elems1[i].pu) != math.Float64bits(pu) ||
 			math.Float64bits(elems1[i].alphaRad) != math.Float64bits(alpha) {
-			t.Fatalf("elem %d not bit-identical to original arc: got (%g,%g,%g) want (%g,%g,%g)",
+			t.Fatalf("elem %d differs from circular arc formula: got (%g,%g,%g) want (%g,%g,%g)",
 				i, elems1[i].pf, elems1[i].pu, elems1[i].alphaRad, pf, pu, alpha)
 		}
 		if elems0[i] != elems1[i] {
@@ -212,9 +212,56 @@ func TestArrayCurveRefElemsUseGamma1(t *testing.T) {
 		}
 	}
 
+	// 再生側(directivity.go)の DetailedArraySpectrum / detailedArrayGainAt / CombineFIRsWithRolloff が
+	// γ=1 の基準(refParams.ArrayCurve=1)で計算されることを直接確かめる。
+	refDist := detailedArrayRefDistM(p2.ArrayLengthM)
+	elemsJ := buildDetailedElems(refDist, 0, 0, 0, p2)
+	elemsArc := buildDetailedElems(refDist, 0, 0, 0, p1)
+	const nBins = 513
+	df := 48000.0 / float64(2*(nBins-1))
+	powJ := make([]float64, nBins)
+	rmsJ := make([]float64, nBins)
+	hornJ := make([]float64, nBins)
+	powArc := make([]float64, nBins)
+	rmsArc := make([]float64, nBins)
+	for k := 0; k < nBins; k++ {
+		f := float64(k) * df
+		powJ[k], rmsJ[k], hornJ[k] = evalDetailedPowAt(f, elemsJ)
+		powArc[k], rmsArc[k], _ = evalDetailedPowAt(f, elemsArc)
+	}
+	magJS := smoothPowerOctave(powJ)
+	rmsJS := smoothPowerOctave(rmsJ)
+	hornJS := smoothPowerOctave(hornJ)
+	refArcS := smoothPowerOctave(powArc)
+	refRmsArcS := smoothPowerOctave(rmsArc)
+
+	specRefPos := DetailedArraySpectrum(refDist, 0, 0, 0, p2, 48000, nBins)
+	sawNonUnity := false
+	for _, f := range []float64{1000, 2000, 4000, 8000} {
+		k := int(math.Round(f / df))
+		fk := float64(k) * df
+		want := finalizeDetailedGain(magJS[k], rmsJS[k], hornJS[k], refArcS[k], refRmsArcS[k], 1.0)
+		// 基準が γ=p.ArrayCurve に変異していると refPos で 1.0 (0 dB) 付近になってしまうため、非自明性を確認する
+		if math.Abs(20*math.Log10(want)) > 0.5 {
+			sawNonUnity = true
+		}
+		if diff := math.Abs(specRefPos[k] - want); diff > 1e-12 {
+			t.Errorf("f=%.0fHz DetailedArraySpectrum ref(gamma=1) mismatch: got=%.12f want=%.12f diff=%g", fk, specRefPos[k], want, diff)
+		}
+		// detailedArrayGainAt も同じ γ=1 基準を使うこと(7点対数平均なので spectrum と 0.3 dB 以内かつ 1.0 と有意に離れる)
+		gDirect := detailedArrayGainAt(fk, refDist, 0, 0, 0, p2)
+		if math.Abs(20*math.Log10(want)) > 0.5 {
+			if math.Abs(20*math.Log10(gDirect/want)) > 0.3 {
+				t.Errorf("f=%.0fHz detailedArrayGainAt ref(gamma=1) mismatch: g=%.6f want=%.6f", fk, gDirect, want)
+			}
+		}
+	}
+	if !sawNonUnity {
+		t.Fatal("test setup is vacuous: gamma=2.5 vs gamma=1 on-axis ref diff never exceeded 0.5 dB")
+	}
+
 	// detailedArrayGainAt と DetailedArraySpectrum の整合
-	spec := DetailedArraySpectrum(35, 0.55, 0, -10, p2, 48000, 513)
-	df := 48000.0 / float64(2*512)
+	spec := DetailedArraySpectrum(35, 0.55, 0, -10, p2, 48000, nBins)
 	for _, f := range []float64{1000, 2000, 4000, 8000} {
 		k := int(math.Round(f / df))
 		fk := float64(k) * df

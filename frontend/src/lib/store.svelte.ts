@@ -4,6 +4,13 @@ import { EventsOn, OnFileDrop } from '../../wailsjs/runtime/runtime'
 import type { main, params, project, render, venue } from '../../wailsjs/go/models'
 import { player } from './player.svelte'
 import { parseBandSeries, type BandSeries } from './spectrum'
+import type { HeatmapMode } from './mainHeatmap'
+import {
+  consumeAppliedBaselineHandoff,
+  updateSuggestSnapshotMode,
+  type AppliedBaselinePayload,
+  type SuggestViewSnapshot,
+} from './suggestHandoff'
 
 export interface ArraySuggestionState {
   res: render.ArraySuggestion
@@ -12,12 +19,7 @@ export interface ArraySuggestionState {
   resetSeq: number
 }
 
-export interface AppliedBaselineHandoff {
-  seq: number
-  proj: project.Project
-  presetId: string
-  resetSeq: number
-}
+export type AppliedBaselineHandoff = AppliedBaselinePayload
 
 const PREVIEW_DEBOUNCE_MS = 200
 /** これより長い曲では、曲全体の前に、再生位置の周辺だけを先に処理する(先行プレビュー) */
@@ -51,6 +53,8 @@ class AppState {
   suggestNotice = $state('')
   /** 提案適用時に VenueMap へ変更前の配置を比較元として引き渡す */
   appliedBaseline = $state<AppliedBaselineHandoff | null>(null)
+  /** 提案プレビュー開始前の表示状態(VenueMap の作り直しを跨いで保持する) */
+  suggestViewSnapshot: SuggestViewSnapshot | null = null
   toast = $state('')
 
   private timer = 0
@@ -296,19 +300,30 @@ class AppState {
 
   applyArraySuggestion() {
     const s = this.arraySuggestion
-    if (!s) return
+    if (!s || s.res.unavailable) return
     this.appliedBaseline = {
       seq: ++this.appliedBaselineSeq,
       proj: s.baseProj,
       presetId: s.baseProj.venue.preset,
       resetSeq: s.resetSeq,
     }
+    this.suggestViewSnapshot = null
     this.suggestSeq++
     this.suggesting = false
     this.arraySuggestion = null
     this.suggestError = ''
     this.suggestNotice = ''
     this.proj = s.res.project
+  }
+
+  consumeAppliedBaseline(): AppliedBaselineHandoff | null {
+    const { consumed, nextApplied } = consumeAppliedBaselineHandoff(this.appliedBaseline)
+    this.appliedBaseline = nextApplied
+    return consumed
+  }
+
+  updateSuggestViewMode(nextMode: HeatmapMode) {
+    this.suggestViewSnapshot = updateSuggestSnapshotMode(this.suggestViewSnapshot, nextMode)
   }
 
   dismissArraySuggestion(notice = '') {

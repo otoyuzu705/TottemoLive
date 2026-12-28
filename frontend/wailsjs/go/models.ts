@@ -551,6 +551,7 @@ export namespace render {
 	    after: ArrayCoverage;
 	    changedMode: boolean;
 	    noChangeNeeded: boolean;
+	    unavailable: boolean;
 	    improvementDb: number;
 	    clamped: boolean;
 	
@@ -568,6 +569,7 @@ export namespace render {
 	        this.after = this.convertValues(source["after"], ArrayCoverage);
 	        this.changedMode = source["changedMode"];
 	        this.noChangeNeeded = source["noChangeNeeded"];
+	        this.unavailable = source["unavailable"];
 	        this.improvementDb = source["improvementDb"];
 	        this.clamped = source["clamped"];
 	    }

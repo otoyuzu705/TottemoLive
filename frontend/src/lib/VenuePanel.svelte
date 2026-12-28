@@ -141,6 +141,17 @@
       {/if}
       {#if suggestion}
         {@const res = suggestion.res}
+        {#if res.unavailable}
+          <div class="suggest-card" role="region" aria-label="ラインアレイ角度の提案結果">
+            <div class="suggest-title">提案結果</div>
+            <div class="suggest-warn">この配置では角度を提案できません(スピーカーの位置か高さ、素子数を見直してください)</div>
+            <div class="suggest-actions">
+              <button type="button" onclick={() => app.dismissArraySuggestion()}>
+                やめる
+              </button>
+            </div>
+          </div>
+        {:else}
         {@const base = suggestion.baseProj}
         {@const fr1Before = frontRearDiff(res.before, 1000)}
         {@const fr1After = frontRearDiff(res.after, 1000)}
@@ -155,6 +166,7 @@
         {@const centerDropDb = cMeanBefore !== null && cMeanAfter !== null ? cMeanBefore - cMeanAfter : 0}
         {@const centerBandSpreadAfter = res.after.centerBandSpreadDb ?? 0}
         {@const baseMode = base.spatial.paDirectivity}
+        {@const sameParams = !res.changedMode && res.tiltDeg === avgTiltDeg(base.venue.speakers) && res.splayDeg === (base.spatial.arraySplayDeg ?? 0) && res.curve === (base.spatial.arrayCurve ?? 1)}
         <div class="suggest-card" role="region" aria-label="ラインアレイ角度の提案結果">
           <div class="suggest-title">提案結果（未適用）</div>
           {#if res.changedMode}
@@ -170,6 +182,8 @@
           {/if}
           {#if res.noChangeNeeded}
             <div class="suggest-ok">現在の角度で十分です（変更不要）</div>
+          {:else if sameParams}
+            <div class="suggest-hint">これ以上ばらつきを改善できる候補が見つかりませんでした</div>
           {/if}
           {#if res.clamped}
             <div class="suggest-hint">探索範囲の端に到達しています</div>
@@ -193,7 +207,7 @@
             <button
               type="button"
               class="primary"
-              disabled={res.noChangeNeeded}
+              disabled={res.noChangeNeeded || sameParams}
               onclick={() => app.applyArraySuggestion()}
             >
               適用
@@ -203,6 +217,7 @@
             </button>
           </div>
         </div>
+        {/if}
       {/if}
     </div>
   {/if}

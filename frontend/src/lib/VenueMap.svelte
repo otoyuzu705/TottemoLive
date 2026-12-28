@@ -1,8 +1,14 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte'
+  import { flushSync, onDestroy, untrack } from 'svelte'
   import * as Go from '../../wailsjs/go/main/App'
   import { app } from './store.svelte'
   import { clamp } from './format'
+  import {
+    applyDragShift,
+    computeDragShift,
+    resolveSuggestViewAction,
+    type Point2D,
+  } from './suggestHandoff'
   import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView'
   import {
     computeLineArrayGeometry,
@@ -126,6 +132,9 @@
 
   function setHeatmapMode(next: HeatmapMode) {
     heatmapMode = next
+    if (activeSuggestion) {
+      app.updateSuggestViewMode(next)
+    }
     try {
       localStorage.setItem(HEATMAP_MODE_KEY, next)
       localStorage.setItem(HEATMAP_ON_KEY, next === 'sub' ? 'on' : 'off')
@@ -352,17 +361,9 @@
   let mainSeatBaselineRaw = $state<{ reqKey: string; res: render.MainSeatLevel } | null>(null)
   let baselineNotice = $state('')
 
-  // 角度提案プレビュー中に一時退避する表示状態(やめる・破棄で元に戻す)
-  let prevSuggestState: {
-    mode: HeatmapMode
-    baseline: { meta: MainHeatmapBaselineMeta; proj: project.Project } | null
-    baselineRaw: { reqKey: string; res: render.MainHeatmap } | null
-    seatBaselineRaw: { reqKey: string; res: render.MainSeatLevel } | null
-    metric: MainMetric
-  } | null = null
-  let lastHandledAppliedSeq = 0
-
-  const activeSuggestion = $derived(app.arraySuggestion)
+  const activeSuggestion = $derived(
+    app.arraySuggestion && !app.arraySuggestion.res.unavailable ? app.arraySuggestion : null,
+  )
   const displayProj = $derived(activeSuggestion ? activeSuggestion.res.project : app.proj)
   const activeMainBaseline = $derived<{ meta: MainHeatmapBaselineMeta; proj: project.Project } | null>(
     activeSuggestion
@@ -398,49 +399,49 @@
     }
   }
 
-  // 角度提案の開始・適用・キャンセル/破棄に応じて分布表示と比較元を切り替える
+  // 角度提案の開始・適用・作り直し・キャンセル/破棄に応じて分布表示と比較元を切り替える
   $effect(() => {
-    const applied = app.appliedBaseline
-    const sug = app.arraySuggestion
+    void app.appliedBaseline
+    const sug = activeSuggestion
     untrack(() => {
-      if (applied && applied.seq !== lastHandledAppliedSeq) {
-        lastHandledAppliedSeq = applied.seq
-        prevSuggestState = null
-        mainBaseline = {
-          meta: {
-            presetId: applied.presetId,
-            resetSeq: applied.resetSeq,
-            speakerCount: applied.proj.venue.speakers.length,
-          },
-          proj: applied.proj,
-        }
+      const consumed = app.consumeAppliedBaseline()
+      const action = resolveSuggestViewAction(consumed, sug !== null, app.suggestViewSnapshot, {
+        mode: heatmapMode,
+        baseline: mainBaseline,
+        baselineRaw: mainBaselineRaw,
+        seatBaselineRaw: mainSeatBaselineRaw,
+        metric: mainMetric,
+      })
+      if (action.type === 'apply') {
+        app.suggestViewSnapshot = null
+        mainBaseline = action.baseline
         mainBaselineRaw = null
         mainSeatBaselineRaw = null
         baselineNotice = ''
-        if (heatmapMode !== 'main') {
-          switchHeatmapModeTemp('main')
+        if (heatmapMode !== action.targetMode) {
+          switchHeatmapModeTemp(action.targetMode)
         }
         return
       }
-      if (sug && prevSuggestState === null) {
-        prevSuggestState = {
-          mode: heatmapMode,
-          baseline: mainBaseline,
-          baselineRaw: mainBaselineRaw,
-          seatBaselineRaw: mainSeatBaselineRaw,
-          metric: mainMetric,
-        }
+      if (action.type === 'enter') {
+        app.suggestViewSnapshot = action.savedSnapshot
         mainBaselineRaw = null
         mainSeatBaselineRaw = null
         baselineNotice = ''
-        if (heatmapMode !== 'main') {
-          switchHeatmapModeTemp('main')
+        if (heatmapMode !== action.targetMode) {
+          switchHeatmapModeTemp(action.targetMode)
         }
         return
       }
-      if (!sug && prevSuggestState !== null) {
-        const prev = prevSuggestState
-        prevSuggestState = null
+      if (action.type === 'remount') {
+        if (heatmapMode !== action.targetMode) {
+          switchHeatmapModeTemp(action.targetMode)
+        }
+        return
+      }
+      if (action.type === 'exit') {
+        app.suggestViewSnapshot = null
+        const prev = action.restored
         mainBaseline = prev.baseline
         mainBaselineRaw = prev.baselineRaw
         mainSeatBaselineRaw = prev.seatBaselineRaw
@@ -483,7 +484,7 @@
   })
 
   function captureBaseline() {
-    if (!app.proj || !preset) return
+    if (activeSuggestion || !app.proj || !preset) return
     mainBaseline = {
       meta: {
         presetId: preset.id,
@@ -498,6 +499,7 @@
   }
 
   function clearBaseline() {
+    if (activeSuggestion) return
     mainBaseline = null
     mainBaselineRaw = null
     mainSeatBaselineRaw = null
@@ -861,6 +863,7 @@
     | { kind: 'sideSpeaker'; indices: number[] }
   let drag = $state<Target | null>(null)
   let dragPointerId: number | null = null
+  let dragShift: Point2D = { x: 0, y: 0 }
   let subDragOffset = $state<SubDragOffset | null>(null)
   let subDragCrowded = $state(false)
   let tip = $state('')
@@ -925,10 +928,12 @@
   }
 
   function toWorld(el: SVGSVGElement, e: PointerEvent): { x: number; y: number } {
+    const ctm = el.getScreenCTM()
+    if (!ctm) return { x: 0, y: 0 }
     const pt = el.createSVGPoint()
     pt.x = e.clientX
     pt.y = e.clientY
-    const p = pt.matrixTransform(el.getScreenCTM()!.inverse())
+    const p = pt.matrixTransform(ctm.inverse())
     return { x: p.x, y: p.y }
   }
 
@@ -948,14 +953,26 @@
   function start(e: PointerEvent, target: Target) {
     if (dragPointerId !== null) return
     const isSide = target.kind === 'sideListener' || target.kind === 'sideSpeaker'
+    const targetSvg = isSide ? sideSvg : svg
     const captureTarget = isSide ? sideSvg : (e.currentTarget as Element)
     if (!captureTarget) return
+    let shift: Point2D = { x: 0, y: 0 }
+    if (activeSuggestion && targetSvg) {
+      const beforePt = toWorld(targetSvg, e)
+      flushSync(() => {
+        app.dismissArraySuggestion('配置を変更したため、提案を破棄しました')
+      })
+      const afterPt = toWorld(targetSvg, e)
+      shift = computeDragShift(beforePt, afterPt)
+    }
+    if (!captureTarget.isConnected) return
     captureTarget.setPointerCapture(e.pointerId)
+    dragShift = shift
     if (target.kind === 'sub' && app.proj && svg) {
       const s = app.proj.venue.subs[target.index]
       const layout = subLayouts[target.index]
       if (s) {
-        const pt = toWorld(svg, e)
+        const pt = applyDragShift(toWorld(svg, e), shift)
         subDragOffset = startSubDragOffset(s, pt, layout ? { x: layout.hx, y: layout.hy } : undefined)
         subDragCrowded = layout?.crowded ?? false
       } else {
@@ -973,7 +990,7 @@
 
   function moveTop(e: PointerEvent) {
     if (!drag || e.pointerId !== dragPointerId || !app.proj || !svg) return
-    const { x, y } = toWorld(svg, e)
+    const { x, y } = applyDragShift(toWorld(svg, e), dragShift)
     if (drag.kind === 'listener') moveListener(x, y)
     else if (drag.kind === 'speaker') movePA('speaker', drag.index, x, y)
     else if (drag.kind === 'sub') {
@@ -1002,7 +1019,7 @@
 
   function moveSide(e: PointerEvent) {
     if (!drag || e.pointerId !== dragPointerId || !app.proj || !sideSvg) return
-    const { x, y } = toWorld(sideSvg, e)
+    const { x, y } = applyDragShift(toWorld(sideSvg, e), dragShift)
     const z = -y
     if (drag.kind === 'sideListener') {
       app.proj.listener.z = Number(clamp(snap(z, Z_SNAP), 0.4, sideCeil).toFixed(1))
@@ -1020,6 +1037,7 @@
     if (e.pointerId !== dragPointerId) return
     drag = null
     dragPointerId = null
+    dragShift = { x: 0, y: 0 }
     subDragOffset = null
     subDragCrowded = false
   }
@@ -1132,6 +1150,7 @@
       {mainFringeNote}
       {mainInterfNote}
       hasBaseline={activeMainBaseline !== null}
+      compareDisabled={activeSuggestion !== null}
       {baselineNotice}
       onCaptureBaseline={captureBaseline}
       onClearBaseline={clearBaseline}
@@ -1168,9 +1187,9 @@
         <text x="0" y={-STAGE_DEPTH / 2} class="label" font-size={unit * 1.6}>STAGE</text>
 
         <!-- PA指向性コーン(omni 以外) -->
-        {#if app.proj.spatial.paDirectivity !== 'omni'}
-          {#each app.proj.venue.speakers as s (s.id)}
-            <path d={conePath(s, Math.min(preset.depthM * 0.65, 40), app.proj.spatial.paHorizDeg || 90)} class="cone" />
+        {#if (displayProj?.spatial.paDirectivity ?? app.proj.spatial.paDirectivity) !== 'omni'}
+          {#each (displayProj?.venue.speakers ?? app.proj.venue.speakers) as s (s.id)}
+            <path d={conePath(s, Math.min(preset.depthM * 0.65, 40), (displayProj?.spatial.paHorizDeg ?? app.proj.spatial.paHorizDeg) || 90)} class="cone" />
           {/each}
         {/if}
 
