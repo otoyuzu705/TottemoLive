@@ -56,14 +56,23 @@ export const HEATMAP_COLOR_STOPS: readonly ColorStop[] = [
   { t: 1.0, r: 218, g: 48, b: 56 },
 ]
 
-export function normalizeHeatmapDb(db: number): number {
-  if (!Number.isFinite(db)) return 0
-  return clamp((db - HEATMAP_DB_MIN) / (HEATMAP_DB_MAX - HEATMAP_DB_MIN), 0, 1)
+export function normalizeRangeDb(db: number, minDb: number, maxDb: number): number {
+  if (!Number.isFinite(db) || maxDb <= minDb) return 0
+  return clamp((db - minDb) / (maxDb - minDb), 0, 1)
 }
 
-export function heatmapColor(db: number, alpha = 175): [number, number, number, number] {
-  const t = normalizeHeatmapDb(db)
-  const stops = HEATMAP_COLOR_STOPS
+export function normalizeHeatmapDb(db: number): number {
+  return normalizeRangeDb(db, HEATMAP_DB_MIN, HEATMAP_DB_MAX)
+}
+
+export function colorFromStops(
+  db: number,
+  minDb: number,
+  maxDb: number,
+  stops: readonly ColorStop[],
+  alpha = 175,
+): [number, number, number, number] {
+  const t = normalizeRangeDb(db, minDb, maxDb)
   for (let i = 0; i < stops.length - 1; i++) {
     const a = stops[i]
     const b = stops[i + 1]
@@ -82,11 +91,19 @@ export function heatmapColor(db: number, alpha = 175): [number, number, number, 
   return [last.r, last.g, last.b, clamp(Math.round(alpha), 0, 255)]
 }
 
-export function heatmapCssGradient(): string {
-  const parts = HEATMAP_COLOR_STOPS.map(
+export function heatmapColor(db: number, alpha = 175): [number, number, number, number] {
+  return colorFromStops(db, HEATMAP_DB_MIN, HEATMAP_DB_MAX, HEATMAP_COLOR_STOPS, alpha)
+}
+
+export function cssGradientFromStops(stops: readonly ColorStop[]): string {
+  const parts = stops.map(
     (s) => `rgb(${s.r}, ${s.g}, ${s.b}) ${(s.t * 100).toFixed(1)}%`,
   )
   return `linear-gradient(90deg, ${parts.join(', ')})`
+}
+
+export function heatmapCssGradient(): string {
+  return cssGradientFromStops(HEATMAP_COLOR_STOPS)
 }
 
 export function heatmapZeroPercent(): number {
@@ -112,7 +129,7 @@ export function heatmapGridSize(widthM: number, depthM: number, maxSide = 44): {
 /**
  * 行優先 dB 配列(x=-幅/2..幅/2, y=0..奥行の両端含む)から、任意座標 (x, y) の値を双線形補間する。
  */
-export function sampleHeatmapDb(
+export function sampleGridDb(
   values: ArrayLike<number>,
   cols: number,
   rows: number,
@@ -120,6 +137,8 @@ export function sampleHeatmapDb(
   depthM: number,
   x: number,
   y: number,
+  minDb: number,
+  maxDb: number,
 ): number | null {
   if (
     !values ||
@@ -153,7 +172,19 @@ export function sampleHeatmapDb(
   }
   const top = v00 + (v10 - v00) * fc
   const bot = v01 + (v11 - v01) * fc
-  return clamp(top + (bot - top) * fr, HEATMAP_DB_MIN, HEATMAP_DB_MAX)
+  return clamp(top + (bot - top) * fr, minDb, maxDb)
+}
+
+export function sampleHeatmapDb(
+  values: ArrayLike<number>,
+  cols: number,
+  rows: number,
+  widthM: number,
+  depthM: number,
+  x: number,
+  y: number,
+): number | null {
+  return sampleGridDb(values, cols, rows, widthM, depthM, x, y, HEATMAP_DB_MIN, HEATMAP_DB_MAX)
 }
 
 export function formatRelativeDb(db: number | null): string {

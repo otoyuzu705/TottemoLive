@@ -5,6 +5,7 @@ import {project} from '../models';
 import {settings} from '../models';
 import {params} from '../models';
 import {venue} from '../models';
+import {render} from '../models';
 
 export function AddAudioFiles(arg1:Array<string>):Promise<Array<main.SourceInfo>>;
 
@@ -39,6 +40,10 @@ export function ListSoundPresets():Promise<Array<project.SoundPresetInfo>>;
 export function ListVenues():Promise<Array<venue.Preset>>;
 
 export function LoadProject(arg1:string):Promise<project.Project>;
+
+export function MainHeatmap(arg1:project.Project,arg2:render.MainHeatmapRequest):Promise<render.MainHeatmap>;
+
+export function MainSeatLevel(arg1:project.Project,arg2:render.MainHeatmapRequest):Promise<render.MainSeatLevel>;
 
 export function NewProject():Promise<project.Project>;
 

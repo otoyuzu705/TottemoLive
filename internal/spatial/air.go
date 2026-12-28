@@ -68,6 +68,26 @@ func AirFIR(dist, scale float64, sr int) []float32 {
 	})
 }
 
+// airAttnDb は距離 dist(m)・倍率 scale・補正 comp の空気吸収減衰(dB、負なら持ち上げ)を返す。
+// dist または scale が 0 以下なら 0。AirFIRComp で使用し、内部で DirectBandModel と共有する airAttnDbWithPerM を呼ぶ。
+func airAttnDb(f, dist, scale float64, comp AirComp) float64 {
+	if dist <= 0 || scale <= 0 {
+		return 0
+	}
+	return airAttnDbWithPerM(AirAbsorptionDbPerM(f), dist, scale, comp)
+}
+
+func airAttnDbWithPerM(perM, dist, scale float64, comp AirComp) float64 {
+	if dist <= 0 || scale <= 0 {
+		return 0
+	}
+	attn := math.Min(scale*perM*dist, airMaxAttnDb)
+	if comp.active(scale) {
+		attn -= math.Min(comp.Amount*scale*perM*comp.RefDistM, comp.MaxBoostDb)
+	}
+	return attn
+}
+
 // AirFIRComp は AirFIR に補正EQを合わせた線形位相FIR(各周波数の減衰 = min(scale·α(f)·dist, airMaxAttnDb) − 補正)。
 // 補正が効かないときは AirFIR と同じ(ビット一致)。dist・scale が 0 以下なら nil。
 func AirFIRComp(dist, scale float64, comp AirComp, sr int) []float32 {
@@ -75,11 +95,7 @@ func AirFIRComp(dist, scale float64, comp AirComp, sr int) []float32 {
 		return nil
 	}
 	return designAirFIR(sr, func(f float64) float64 {
-		attn := math.Min(scale*AirAbsorptionDbPerM(f)*dist, airMaxAttnDb)
-		if comp.active(scale) {
-			attn -= comp.BoostDb(f, scale)
-		}
-		return attn
+		return airAttnDb(f, dist, scale, comp)
 	})
 }
 

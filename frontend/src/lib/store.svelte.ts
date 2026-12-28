@@ -28,6 +28,8 @@ class AppState {
   separating = $state<Record<string, { jobId: string; ratio: number }>>({})
   /** 進行中のプレビュー作成の数 */
   busy = $state(0)
+  /** 会場プリセット変更・プロジェクト読込・新規作成で増える通し番号(配置比較元の破棄判定用) */
+  layoutResetSeq = $state(0)
   toast = $state('')
 
   private timer = 0
@@ -181,6 +183,7 @@ class AppState {
     this.infos = {}
     this.peaks = {}
     this.projectPath = ''
+    this.layoutResetSeq++
   }
 
   async openProject() {
@@ -201,6 +204,7 @@ class AppState {
       this.infos = infos
       this.peaks = {}
       this.projectPath = path
+      this.layoutResetSeq++
       for (const s of p.sources) if (infos[s.id]) void this.loadPeaks(s.id)
     } catch (e) {
       this.fail(e)
@@ -227,6 +231,7 @@ class AppState {
     if (!this.proj) return
     try {
       this.proj = await Go.ApplyVenue(this.proj, id)
+      this.layoutResetSeq++
     } catch (e) {
       this.fail(e)
     }

@@ -365,6 +365,18 @@ func (a *App) SubHeatmap(p project.Project, hz float64, cols int, rows int) ([]f
 	return venue.SubHeatmap(p, hz, cols, rows)
 }
 
+// MainHeatmap は会場の水平面(x=-幅/2..幅/2, y=0..奥行, z=listener.z)におけるメインPA直接音の
+// 1/3オクターブ帯域レベル分布と干渉分布(dB、行優先)を返す。音源・ffmpeg不要。
+func (a *App) MainHeatmap(p project.Project, req render.MainHeatmapRequest) (render.MainHeatmap, error) {
+	return render.MainHeatmapFor(p, req)
+}
+
+// MainSeatLevel はリスナー位置(p.Listener.X, Y, Z)でメインPA直接音の
+// 1/3オクターブ帯域レベルと干渉(dB)を補間せず直接計算して返す。req.Cols / req.Rows は使わない。
+func (a *App) MainSeatLevel(p project.Project, req render.MainHeatmapRequest) (render.MainSeatLevel, error) {
+	return render.MainSeatLevelFor(p, req)
+}
+
 // SubAlignResult は AlignSubArray の結果(更新後のプロジェクトと時間合わせ情報)。
 type SubAlignResult struct {
 	Project project.Project `json:"project"`

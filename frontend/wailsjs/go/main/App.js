@@ -70,6 +70,14 @@ export function LoadProject(arg1) {
   return window['go']['main']['App']['LoadProject'](arg1);
 }
 
+export function MainHeatmap(arg1, arg2) {
+  return window['go']['main']['App']['MainHeatmap'](arg1, arg2);
+}
+
+export function MainSeatLevel(arg1, arg2) {
+  return window['go']['main']['App']['MainSeatLevel'](arg1, arg2);
+}
+
 export function NewProject() {
   return window['go']['main']['App']['NewProject']();
 }

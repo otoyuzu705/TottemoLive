@@ -39,9 +39,7 @@
     createDebouncedLatest,
     formatRelativeDb,
     heatmapColor,
-    heatmapCssGradient,
     heatmapGridSize,
-    heatmapZeroPercent,
     isSameHeatmapVenue,
     parseHeatmapHz,
     resolveHeatmapDisplay,
@@ -49,7 +47,33 @@
     type HeatmapSnapshot,
     type HeatmapVenueShape,
   } from './subHeatmap'
-  import type { project } from '../../wailsjs/go/models'
+  import {
+    HEATMAP_MODE_KEY,
+    MAIN_HEATMAP_DEFAULT_HZ,
+    buildMainDisplayKey,
+    buildMainRequestKey,
+    buildMainSeatRequestKey,
+    computeMainDisplayValues,
+    computeMainSeatDisplayDb,
+    mainFringeResolutionNote,
+    mainHeatmapCanvasSize,
+    mainHeatmapColor,
+    mainHeatmapGridSize,
+    mainInterferenceNote,
+    parseHeatmapMode,
+    sampleMainHeatmapDb,
+    sanitizeMainMetric,
+    sanitizeSpeakerIndex,
+    shouldDiscardBaseline,
+    withListenerPos,
+    withListenerZ,
+    type HeatmapMode,
+    type MainHeatmapBaselineMeta,
+    type MainMetric,
+    type MainSignal,
+  } from './mainHeatmap'
+  import HeatmapControls from './HeatmapControls.svelte'
+  import type { project, render } from '../../wailsjs/go/models'
 
   // 上から見た会場 + 下部に側面図(高さ・仰角・PA仰俯角)。
   // 座標系: ステージ中央が原点、x は右、y は客席側(下)、z は床からの高さ(m)。
@@ -63,11 +87,11 @@
   const HEATMAP_ON_KEY = 'tottemolive.subHeatmap'
   const HEATMAP_HZ_KEY = 'tottemolive.subHeatmapHz'
 
-  function loadHeatmapOn(): boolean {
+  function loadHeatmapMode(): HeatmapMode {
     try {
-      return localStorage.getItem(HEATMAP_ON_KEY) === 'on'
+      return parseHeatmapMode(localStorage.getItem(HEATMAP_MODE_KEY), localStorage.getItem(HEATMAP_ON_KEY))
     } catch {
-      return false
+      return 'off'
     }
   }
   function loadHeatmapHz(): number {
@@ -78,14 +102,14 @@
     }
   }
 
-  let heatmapOn = $state(loadHeatmapOn())
+  let heatmapMode = $state<HeatmapMode>(loadHeatmapMode())
+  const heatmapOn = $derived(heatmapMode === 'sub')
+  const mainOn = $derived(heatmapMode === 'main')
   let heatmapHz = $state(loadHeatmapHz())
   let heatmapLoading = $state(false)
   let heatmapError = $state('')
   let heatmapData = $state<HeatmapSnapshot | null>(null)
 
-  const legendGradient = heatmapCssGradient()
-  const legendZeroPct = heatmapZeroPercent()
   const subPhysical = $derived(isSubPhysical(app.proj?.sub))
   const subEnabled = $derived(app.proj?.sub.enabled === 'on')
   const subCount = $derived(app.proj?.venue.subs.length ?? 0)
@@ -97,18 +121,30 @@
         : '',
   )
 
-  function setHeatmapOn(on: boolean) {
-    heatmapOn = on
+  function setHeatmapMode(next: HeatmapMode) {
+    heatmapMode = next
     try {
-      localStorage.setItem(HEATMAP_ON_KEY, on ? 'on' : 'off')
+      localStorage.setItem(HEATMAP_MODE_KEY, next)
+      localStorage.setItem(HEATMAP_ON_KEY, next === 'sub' ? 'on' : 'off')
     } catch {
       // 保存できなくても動作には影響しない
     }
-    if (!on) {
+    if (next !== 'sub') {
       heatmapCtrl.cancel()
       heatmapLoading = false
       heatmapError = ''
       heatmapData = null
+    }
+    if (next !== 'main') {
+      mainCtrl.cancel()
+      mainLoading = false
+      mainError = ''
+      mainData = null
+      mainSeatCtrl.cancel()
+      mainSeatLoading = false
+      mainSeatError = ''
+      mainSeatRaw = null
+      mainSeatBaselineRaw = null
     }
   }
 
@@ -122,11 +158,20 @@
     }
   }
 
-  function renderHeatmapUrl(values: number[], cols: number, rows: number, widthM: number, depthM: number): string {
+  function renderColoredHeatmapUrl(
+    values: number[],
+    cols: number,
+    rows: number,
+    widthM: number,
+    depthM: number,
+    sampleFn: (x: number, y: number) => number | null,
+    colorFn: (db: number) => [number, number, number, number],
+    size?: { cw: number; ch: number },
+  ): string {
     if (values.length !== cols * rows || cols < 1 || rows < 1) return ''
     const maxPx = 128
-    const cw = widthM >= depthM ? maxPx : Math.max(32, Math.round((maxPx * widthM) / depthM))
-    const ch = depthM > widthM ? maxPx : Math.max(32, Math.round((maxPx * depthM) / widthM))
+    const cw = size ? size.cw : (widthM >= depthM ? maxPx : Math.max(32, Math.round((maxPx * widthM) / depthM)))
+    const ch = size ? size.ch : (depthM > widthM ? maxPx : Math.max(32, Math.round((maxPx * depthM) / widthM)))
     const canvas = document.createElement('canvas')
     canvas.width = cw
     canvas.height = ch
@@ -138,8 +183,8 @@
       const y = ((py + 0.5) / ch) * depthM
       for (let px = 0; px < cw; px++) {
         const x = -widthM / 2 + ((px + 0.5) / cw) * widthM
-        const db = sampleHeatmapDb(values, cols, rows, widthM, depthM, x, y)
-        const [r, g, b, a] = heatmapColor(db ?? -60, 175)
+        const db = sampleFn(x, y)
+        const [r, g, b, a] = colorFn(db ?? -60)
         const off = (py * cw + px) * 4
         d[off] = r
         d[off + 1] = g
@@ -149,6 +194,38 @@
     }
     ctx.putImageData(img, 0, 0)
     return canvas.toDataURL('image/png')
+  }
+
+  function renderHeatmapUrl(values: number[], cols: number, rows: number, widthM: number, depthM: number): string {
+    return renderColoredHeatmapUrl(
+      values,
+      cols,
+      rows,
+      widthM,
+      depthM,
+      (x, y) => sampleHeatmapDb(values, cols, rows, widthM, depthM, x, y),
+      (db) => heatmapColor(db, 175),
+    )
+  }
+
+  function renderMainHeatmapUrl(
+    values: number[],
+    cols: number,
+    rows: number,
+    widthM: number,
+    depthM: number,
+    metric: MainMetric,
+  ): string {
+    return renderColoredHeatmapUrl(
+      values,
+      cols,
+      rows,
+      widthM,
+      depthM,
+      (x, y) => sampleMainHeatmapDb(values, cols, rows, widthM, depthM, x, y, metric),
+      (db) => mainHeatmapColor(db, metric, 175),
+      mainHeatmapCanvasSize(cols, rows, widthM, depthM),
+    )
   }
 
   type HeatmapReq = {
@@ -251,6 +328,351 @@
 
   onDestroy(() => {
     heatmapCtrl.cancel()
+    mainCtrl.cancel()
+    mainSeatCtrl.cancel()
+  })
+
+  // --- メインPA直接音分布 ---
+  let mainHz = $state(MAIN_HEATMAP_DEFAULT_HZ)
+  let mainSpeakerIndex = $state(-1)
+  let mainSignal = $state<MainSignal>('uncorrelated')
+  let mainMetric = $state<MainMetric>('level')
+  let mainLoading = $state(false)
+  let mainError = $state('')
+  let mainData = $state<HeatmapSnapshot | null>(null)
+  let mainRaw = $state<{ reqKey: string; res: render.MainHeatmap } | null>(null)
+  let mainBaseline = $state<{ meta: MainHeatmapBaselineMeta; proj: project.Project } | null>(null)
+  let mainBaselineRaw = $state<{ reqKey: string; res: render.MainHeatmap } | null>(null)
+  let mainSeatLoading = $state(false)
+  let mainSeatError = $state('')
+  let mainSeatRaw = $state<{ reqKey: string; res: render.MainSeatLevel } | null>(null)
+  let mainSeatBaselineRaw = $state<{ reqKey: string; res: render.MainSeatLevel } | null>(null)
+  let baselineNotice = $state('')
+
+  // 会場プリセット変更・別プロジェクト読込・新規作成で比較元を破棄
+  $effect(() => {
+    const presetId = preset?.id ?? ''
+    const resetSeq = app.layoutResetSeq
+    const base = untrack(() => mainBaseline)
+    if (base && shouldDiscardBaseline(base.meta, presetId, resetSeq)) {
+      mainBaseline = null
+      mainBaselineRaw = null
+      mainSeatBaselineRaw = null
+      baselineNotice = '会場変更または読込のため比較元を解除しました'
+      if (untrack(() => mainMetric) === 'diff') {
+        mainMetric = 'level'
+      }
+    }
+  })
+
+  // スピーカー数変化(比較元あり含む)に対象を合わせる
+  $effect(() => {
+    const curCount = app.proj?.venue.speakers.length ?? 0
+    const baseCount = mainBaseline?.meta.speakerCount
+    const nextIdx = sanitizeSpeakerIndex(untrack(() => mainSpeakerIndex), curCount, baseCount)
+    if (nextIdx !== untrack(() => mainSpeakerIndex)) {
+      mainSpeakerIndex = nextIdx
+    }
+    const nextMetric = sanitizeMainMetric(untrack(() => mainMetric), nextIdx, mainBaseline !== null)
+    if (nextMetric !== untrack(() => mainMetric)) {
+      mainMetric = nextMetric
+    }
+  })
+
+  function captureBaseline() {
+    if (!app.proj || !preset) return
+    mainBaseline = {
+      meta: {
+        presetId: preset.id,
+        resetSeq: app.layoutResetSeq,
+        speakerCount: app.proj.venue.speakers.length,
+      },
+      proj: $state.snapshot(app.proj) as project.Project,
+    }
+    mainBaselineRaw = null
+    mainSeatBaselineRaw = null
+    baselineNotice = ''
+  }
+
+  function clearBaseline() {
+    mainBaseline = null
+    mainBaselineRaw = null
+    mainSeatBaselineRaw = null
+    baselineNotice = ''
+    if (mainMetric === 'diff') mainMetric = 'level'
+  }
+
+  function setMainSpeakerIndex(index: number) {
+    const curCount = app.proj?.venue.speakers.length ?? 0
+    const nextIdx = sanitizeSpeakerIndex(index, curCount, mainBaseline?.meta.speakerCount)
+    mainSpeakerIndex = nextIdx
+    const nextMetric = sanitizeMainMetric(mainMetric, nextIdx, mainBaseline !== null)
+    if (nextMetric !== mainMetric) mainMetric = nextMetric
+  }
+
+  function setMainMetric(metric: MainMetric) {
+    mainMetric = sanitizeMainMetric(metric, mainSpeakerIndex, mainBaseline !== null)
+  }
+
+  const mainGrid = $derived(
+    preset ? mainHeatmapGridSize(preset.widthM, preset.depthM, mainSpeakerIndex, mainSignal) : { cols: 17, rows: 17 },
+  )
+  const mainReq = $derived<render.MainHeatmapRequest>({
+    hz: mainHz,
+    cols: mainGrid.cols,
+    rows: mainGrid.rows,
+    speakerIndex: mainSpeakerIndex,
+    signal: mainSignal,
+  })
+  const mainReqKey = $derived.by(() => {
+    if (!mainOn || !app.proj || !preset) return ''
+    return buildMainRequestKey(app.proj, mainReq, preset.widthM, preset.depthM)
+  })
+  const mainBaselineReqKey = $derived.by(() => {
+    if (!mainOn || !mainBaseline || !app.proj || !preset) return ''
+    return buildMainRequestKey(withListenerZ(mainBaseline.proj, app.proj.listener.z), mainReq, preset.widthM, preset.depthM)
+  })
+  const mainDisplayKey = $derived(buildMainDisplayKey(mainReqKey, mainBaselineReqKey, mainMetric))
+  const mainSeatReqKey = $derived.by(() => {
+    if (!mainOn || !app.proj || !preset) return ''
+    return buildMainSeatRequestKey(app.proj, mainReq, preset.widthM, preset.depthM)
+  })
+  const mainSeatBaselineReqKey = $derived.by(() => {
+    if (!mainOn || !mainBaseline || !app.proj || !preset) return ''
+    return buildMainSeatRequestKey(withListenerPos(mainBaseline.proj, app.proj.listener), mainReq, preset.widthM, preset.depthM)
+  })
+  const mainSeatCombinedKey = $derived(
+    mainOn && mainSeatReqKey ? JSON.stringify([mainSeatReqKey, mainSeatBaselineReqKey]) : '',
+  )
+  const mainFringeNote = $derived(
+    preset ? mainFringeResolutionNote(mainSpeakerIndex, mainSignal, preset.widthM, preset.depthM, mainGrid.cols, mainGrid.rows) : '',
+  )
+  const mainInterfNote = $derived(
+    mainInterferenceNote(mainMetric, mainSignal, mainSpeakerIndex, app.proj?.venue.speakers.length ?? 0),
+  )
+
+  type MainReqArgs = {
+    displayKey: string
+    reqKey: string
+    baselineReqKey: string
+    presetId: string
+    proj: project.Project
+    baselineProj: project.Project | null
+    req: render.MainHeatmapRequest
+    metric: MainMetric
+    widthM: number
+    depthM: number
+  }
+  type MainReqResult = {
+    current: render.MainHeatmap
+    baseline: render.MainHeatmap | null
+  }
+
+  function applyMainSnapshot(
+    displayKey: string,
+    presetId: string,
+    widthM: number,
+    depthM: number,
+    metric: MainMetric,
+    current: render.MainHeatmap,
+    baseline: render.MainHeatmap | null,
+  ) {
+    const values = computeMainDisplayValues(current, baseline, metric)
+    if (!values) {
+      mainData = null
+      mainError = '分布データが不正です'
+      return
+    }
+    mainError = ''
+    const url = renderMainHeatmapUrl(values, current.cols, current.rows, widthM, depthM, metric)
+    mainData = {
+      key: displayKey,
+      presetId,
+      values,
+      cols: current.cols,
+      rows: current.rows,
+      widthM,
+      depthM,
+      url,
+    }
+  }
+
+  const mainCtrl = createDebouncedLatest<MainReqArgs, MainReqResult>(
+    HEATMAP_DEBOUNCE_MS,
+    async (args) => {
+      const cachedBase = args.baselineProj && args.baselineReqKey && mainBaselineRaw?.reqKey === args.baselineReqKey
+        ? mainBaselineRaw.res
+        : null
+      const cachedCur = mainRaw?.reqKey === args.reqKey ? mainRaw.res : null
+      const [current, baseline] = await Promise.all([
+        cachedCur ? Promise.resolve(cachedCur) : Go.MainHeatmap(args.proj, args.req),
+        args.baselineProj
+          ? (cachedBase ? Promise.resolve(cachedBase) : Go.MainHeatmap(args.baselineProj, args.req))
+          : Promise.resolve(null),
+      ])
+      return { current, baseline }
+    },
+    {
+      onStart: () => {
+        mainLoading = true
+        mainError = ''
+      },
+      onResult: (result, args) => {
+        if (!mainOn || args.reqKey !== mainReqKey || args.baselineReqKey !== mainBaselineReqKey) return
+        mainLoading = false
+        mainRaw = { reqKey: args.reqKey, res: result.current }
+        if (result.baseline && args.baselineReqKey) {
+          mainBaselineRaw = { reqKey: args.baselineReqKey, res: result.baseline }
+        }
+        applyMainSnapshot(mainDisplayKey, args.presetId, args.widthM, args.depthM, mainMetric, result.current, result.baseline)
+      },
+      onError: (err, args) => {
+        if (!mainOn || args.reqKey !== mainReqKey || args.baselineReqKey !== mainBaselineReqKey) return
+        mainLoading = false
+        mainData = null
+        mainError = err instanceof Error ? err.message : String(err)
+      },
+    },
+  )
+
+  $effect(() => {
+    if (!mainOn || !mainDisplayKey) {
+      mainCtrl.cancel()
+      mainLoading = false
+      mainError = ''
+      mainData = null
+      return
+    }
+    const p = untrack(() => app.proj)
+    const pr = untrack(() => preset)
+    const venue = untrack(() => heatmapVenue)
+    if (!p || !pr || !venue) return
+
+    const curRaw = untrack(() => mainRaw)
+    const baseRaw = untrack(() => mainBaselineRaw)
+    const curBase = untrack(() => mainBaseline)
+    const metric = untrack(() => mainMetric)
+    const reqKey = untrack(() => mainReqKey)
+    const baseReqKey = untrack(() => mainBaselineReqKey)
+    const needBase = curBase !== null
+    if (curRaw && curRaw.reqKey === reqKey && (!needBase || (baseRaw && baseRaw.reqKey === baseReqKey))) {
+      mainCtrl.cancel()
+      mainLoading = false
+      applyMainSnapshot(mainDisplayKey, venue.presetId, pr.widthM, pr.depthM, metric, curRaw.res, needBase ? baseRaw!.res : null)
+      return
+    }
+
+    const cur = untrack(() => mainData)
+    if (cur && !isSameHeatmapVenue(cur, venue)) {
+      mainData = null
+    }
+    mainError = ''
+    mainLoading = true
+    const req = untrack(() => ({ ...mainReq }))
+    const snapProj = untrack(() => $state.snapshot(p) as project.Project)
+    const snapBase = curBase ? untrack(() => $state.snapshot(curBase.proj) as project.Project) : null
+    mainCtrl.schedule({
+      displayKey: mainDisplayKey,
+      reqKey,
+      baselineReqKey: baseReqKey,
+      presetId: venue.presetId,
+      proj: snapProj,
+      baselineProj: snapBase ? withListenerZ(snapBase, snapProj.listener.z) : null,
+      req,
+      metric,
+      widthM: pr.widthM,
+      depthM: pr.depthM,
+    })
+  })
+
+  type MainSeatReqArgs = {
+    reqKey: string
+    baselineReqKey: string
+    proj: project.Project
+    baselineProj: project.Project | null
+    req: render.MainHeatmapRequest
+  }
+  type MainSeatReqResult = {
+    current: render.MainSeatLevel
+    baseline: render.MainSeatLevel | null
+  }
+
+  const mainSeatCtrl = createDebouncedLatest<MainSeatReqArgs, MainSeatReqResult>(
+    HEATMAP_DEBOUNCE_MS,
+    async (args) => {
+      const cachedBase =
+        args.baselineProj && args.baselineReqKey && mainSeatBaselineRaw?.reqKey === args.baselineReqKey
+          ? mainSeatBaselineRaw.res
+          : null
+      const cachedCur = mainSeatRaw?.reqKey === args.reqKey ? mainSeatRaw.res : null
+      const [current, baseline] = await Promise.all([
+        cachedCur ? Promise.resolve(cachedCur) : Go.MainSeatLevel(args.proj, args.req),
+        args.baselineProj
+          ? cachedBase
+            ? Promise.resolve(cachedBase)
+            : Go.MainSeatLevel(args.baselineProj, args.req)
+          : Promise.resolve(null),
+      ])
+      return { current, baseline }
+    },
+    {
+      onStart: () => {
+        mainSeatLoading = true
+        mainSeatError = ''
+      },
+      onResult: (result, args) => {
+        if (!mainOn || args.reqKey !== mainSeatReqKey || args.baselineReqKey !== mainSeatBaselineReqKey) return
+        mainSeatLoading = false
+        mainSeatError = ''
+        mainSeatRaw = { reqKey: args.reqKey, res: result.current }
+        if (result.baseline && args.baselineReqKey) {
+          mainSeatBaselineRaw = { reqKey: args.baselineReqKey, res: result.baseline }
+        }
+      },
+      onError: (err, args) => {
+        if (!mainOn || args.reqKey !== mainSeatReqKey || args.baselineReqKey !== mainSeatBaselineReqKey) return
+        mainSeatLoading = false
+        mainSeatError = err instanceof Error ? err.message : String(err)
+      },
+    },
+  )
+
+  $effect(() => {
+    if (!mainOn || !mainSeatCombinedKey) {
+      mainSeatCtrl.cancel()
+      mainSeatLoading = false
+      mainSeatError = ''
+      return
+    }
+    const p = untrack(() => app.proj)
+    const pr = untrack(() => preset)
+    if (!p || !pr) return
+
+    const reqKey = untrack(() => mainSeatReqKey)
+    const baseReqKey = untrack(() => mainSeatBaselineReqKey)
+    const curBase = untrack(() => mainBaseline)
+    const curRaw = untrack(() => mainSeatRaw)
+    const baseRaw = untrack(() => mainSeatBaselineRaw)
+    const needBase = curBase !== null
+    if (curRaw && curRaw.reqKey === reqKey && (!needBase || (baseRaw && baseRaw.reqKey === baseReqKey))) {
+      mainSeatCtrl.cancel()
+      mainSeatLoading = false
+      mainSeatError = ''
+      return
+    }
+
+    mainSeatError = ''
+    mainSeatLoading = true
+    const req = untrack(() => ({ ...mainReq, cols: 0, rows: 0 }))
+    const snapProj = untrack(() => $state.snapshot(p) as project.Project)
+    const snapBase = curBase ? untrack(() => $state.snapshot(curBase.proj) as project.Project) : null
+    mainSeatCtrl.schedule({
+      reqKey,
+      baselineReqKey: baseReqKey,
+      proj: snapProj,
+      baselineProj: snapBase ? withListenerPos(snapBase, snapProj.listener) : null,
+      req,
+    })
   })
 
   const heatmapDisplay = $derived(
@@ -262,6 +684,18 @@
       venue: heatmapVenue,
     }),
   )
+
+  const mainDisplay = $derived(
+    resolveHeatmapDisplay(mainData, {
+      enabled: mainOn,
+      unavailableReason: '',
+      error: mainError,
+      currentKey: mainDisplayKey,
+      venue: heatmapVenue,
+    }),
+  )
+
+  const activeDisplay = $derived(mainOn ? mainDisplay : heatmapDisplay)
 
   const listenerRelDb = $derived(
     heatmapDisplay.fresh && app.proj
@@ -276,6 +710,17 @@
         )
       : null,
   )
+
+  const listenerMainDb = $derived.by(() => {
+    if (!mainOn || !mainSeatCombinedKey || mainSeatLoading || mainSeatError) return null
+    if (!mainSeatRaw || mainSeatRaw.reqKey !== mainSeatReqKey) return null
+    if (mainBaseline !== null && (!mainSeatBaselineRaw || mainSeatBaselineRaw.reqKey !== mainSeatBaselineReqKey)) {
+      return null
+    }
+    return computeMainSeatDisplayDb(mainSeatRaw.res, mainBaseline ? mainSeatBaselineRaw!.res : null, mainMetric)
+  })
+
+  const activeSeatDb = $derived(mainOn ? listenerMainDb : listenerRelDb)
 
   const view = $derived.by(() => {
     const w = preset?.widthM ?? 80
@@ -557,46 +1002,36 @@
 <section>
   <h2>会場マップ <span class="tip">{tip || 'ドラッグで移動、PAの矢印で向き、下の側面図で高さを調整'}</span></h2>
   {#if app.proj && preset}
-    <div class="hm-bar">
-      <label class="hm-toggle">
-        <input type="checkbox" checked={heatmapOn} onchange={(e) => setHeatmapOn(e.currentTarget.checked)} />
-        低音分布
-      </label>
-      {#if heatmapOn}
-        {#if heatmapUnavailableReason}
-          <span class="hm-status" role="status">{heatmapUnavailableReason}</span>
-        {:else}
-          <label class="hm-freq">
-            <input
-              type="range"
-              min={HEATMAP_HZ_MIN}
-              max={HEATMAP_HZ_MAX}
-              step="1"
-              value={heatmapHz}
-              oninput={(e) => setHeatmapHz(parseFloat(e.currentTarget.value))}
-              aria-label="低音分布の周波数"
-            />
-            <span class="hm-hz">{heatmapHz} Hz</span>
-          </label>
-          <span class="hm-seat" title="リスナー位置での相対音圧(10m・単体・0dB基準)">
-            座席 {formatRelativeDb(listenerRelDb)}
-          </span>
-          <div class="hm-legend" aria-label="相対dBの凡例">
-            <div class="hm-grad" style={`background:${legendGradient}`}></div>
-            <div class="hm-ticks">
-              <span>-60</span>
-              <span class="hm-zero" style={`left:${legendZeroPct.toFixed(1)}%`}>0</span>
-              <span>+24 dB</span>
-            </div>
-          </div>
-          {#if heatmapLoading}
-            <span class="hm-status">更新中…</span>
-          {:else if heatmapError}
-            <span class="hm-err" title={heatmapError}>分布を取得できません</span>
-          {/if}
-        {/if}
-      {/if}
-    </div>
+    <HeatmapControls
+      mode={heatmapMode}
+      onModeChange={setHeatmapMode}
+      subHz={heatmapHz}
+      onSubHzChange={setHeatmapHz}
+      subUnavailableReason={heatmapUnavailableReason}
+      subLoading={heatmapLoading}
+      subError={heatmapError}
+      subSeatDb={listenerRelDb}
+      speakers={app.proj.venue.speakers}
+      {mainHz}
+      onMainHzChange={(hz) => (mainHz = hz)}
+      {mainSpeakerIndex}
+      onMainSpeakerIndexChange={setMainSpeakerIndex}
+      {mainSignal}
+      onMainSignalChange={(sig) => (mainSignal = sig)}
+      {mainMetric}
+      onMainMetricChange={setMainMetric}
+      {mainLoading}
+      {mainError}
+      {mainSeatLoading}
+      {mainSeatError}
+      mainSeatDb={listenerMainDb}
+      {mainFringeNote}
+      {mainInterfNote}
+      hasBaseline={mainBaseline !== null}
+      {baselineNotice}
+      onCaptureBaseline={captureBaseline}
+      onClearBaseline={clearBaseline}
+    />
     <div class="box top">
       <svg
         bind:this={svg}
@@ -609,16 +1044,16 @@
         onpointercancel={end}
       >
         <rect x={-preset.widthM / 2} y={0} width={preset.widthM} height={preset.depthM} class="floor" />
-        {#if heatmapDisplay.visible?.url}
+        {#if activeDisplay.visible?.url}
           <image
-            href={heatmapDisplay.visible.url}
+            href={activeDisplay.visible.url}
             x={-preset.widthM / 2}
             y={0}
             width={preset.widthM}
             height={preset.depthM}
             preserveAspectRatio="none"
             class="heatmap"
-            class:stale={heatmapDisplay.stale}
+            class:stale={activeDisplay.stale}
             aria-hidden="true"
           />
         {/if}
@@ -779,8 +1214,8 @@
           onkeydown={(e) => key(e, { kind: 'listener' })}
           onpointerenter={() =>
             (tip =
-              listenerRelDb !== null
-                ? `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)} (${formatRelativeDb(listenerRelDb)})`
+              activeSeatDb !== null
+                ? `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)} (${formatRelativeDb(activeSeatDb)})`
                 : `座席: ${where(app.proj!.listener.x, app.proj!.listener.y, app.proj!.listener.z)}`)}
           onpointerleave={() => (tip = '')}
         >
@@ -1016,34 +1451,12 @@
 </section>
 
 <style>
-  section { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; }
+  section { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; gap: 6px; }
+  h2 { flex-shrink: 0; }
   .tip { font-weight: 400; margin-left: 10px; letter-spacing: 0; }
-  .hm-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
-    padding: 5px 8px;
-    background: var(--panel-2);
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    font-size: 11px;
-    min-width: 0;
-  }
-  .hm-toggle { display: flex; align-items: center; gap: 5px; font-weight: 600; white-space: nowrap; }
-  .hm-freq { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 110px; }
-  .hm-freq input[type='range'] { flex: 1; min-width: 60px; }
-  .hm-hz { font-variant-numeric: tabular-nums; min-width: 4.5ch; text-align: right; white-space: nowrap; }
-  .hm-seat { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
-  .hm-legend { display: flex; flex-direction: column; gap: 1px; width: 150px; max-width: 100%; flex-shrink: 0; }
-  .hm-grad { height: 7px; border-radius: 3px; border: 1px solid var(--line); }
-  .hm-ticks { position: relative; display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.1; }
-  .hm-zero { position: absolute; transform: translateX(-50%); }
-  .hm-status { color: var(--muted); white-space: nowrap; }
-  .hm-err { color: var(--warn); white-space: nowrap; }
   .box { position: relative; min-height: 0; }
-  .top { flex: 1; }
-  .side-wrap { display: flex; flex-direction: column; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
+  .top { flex: 1 0 240px; min-height: 240px; }
+  .side-wrap { display: flex; flex-direction: column; flex-shrink: 0; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
   .side-wrap.detailed { height: 176px; }
   .side-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 11px; color: var(--muted); }
   .side-note { font-size: 10px; color: var(--muted); opacity: 0.9; white-space: nowrap; }
