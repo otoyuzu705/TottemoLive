@@ -285,6 +285,51 @@ func smoothPowerOctave(power []float64) []float64 {
 	return out
 }
 
+// detailedArrayBoundHeadroom は基準距離 refDist より遠方での詳細ラインアレイの
+// コヒーレント強め合いを保つため、従来の上限 bound に掛ける余裕係数(1.0〜2.0)を返す。
+// 基準距離以内・後方(|h|>=90°)・極(|v|>=90°)では 1.0 を返し、複素和自体はブーストしない。
+func detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg float64, p DirectivityParams) float64 {
+	distSafe := math.Max(finiteOr(dist, RefDistanceM), detailedArrayMinDistM)
+	if refDist <= 0 || math.IsNaN(refDist) || math.IsInf(refDist, 0) || distSafe <= refDist {
+		return 1.0
+	}
+	ratio := math.Min(math.Max(math.Sqrt(distSafe/refDist), 1.0), 2.0)
+	if ratio <= 1.0 {
+		return 1.0
+	}
+	hWrap := math.Mod(finiteOr(hDeg, 0), 360)
+	if hWrap > 180 {
+		hWrap -= 360
+	} else if hWrap < -180 {
+		hWrap += 360
+	}
+	hRad := hWrap * math.Pi / 180
+	vDegClamped := math.Min(math.Max(finiteOr(vDeg, 0), -90), 90)
+	if math.Abs(hWrap) >= 90 || math.Abs(vDegClamped) >= 90 {
+		return 1.0
+	}
+	vRad := vDegClamped * math.Pi / 180
+	cosH := math.Cos(hRad)
+	cosV := math.Cos(vRad)
+	if cosH <= 0 || cosV <= 0 {
+		return 1.0
+	}
+	halfH := clampBeamRad(finiteOr(p.HorizDeg, 90))
+	halfV := clampBeamRad(finiteOr(p.VertDeg, 60))
+	patH := hornPatternFactor(hRad, halfH)
+	patV := hornPatternFactor(vRad, halfV)
+	// 余裕分は高域ホーンパターンと cosH*cosV で滑らかに落とし、後方・極は余裕 0 とする。
+	return 1.0 + (ratio-1.0)*cosH*cosV*patH*patV
+}
+
+// finalizeDetailedGain は単一周波数・スペクトルの両経路で共通の基準化・上限緩和・クランプ処理。
+func finalizeDetailedGain(mag, rmsElem, hornRms, ref, refRms, headroom float64) float64 {
+	refSafe := math.Max(ref, detailedArrayMinRef)
+	refRmsSafe := math.Max(refRms, detailedArrayMinRef)
+	bound := math.Min(hornRms, rmsElem/refRmsSafe) * headroom
+	return clampDetailedGain(mag/refSafe, bound)
+}
+
 func clampDetailedGain(mag, rmsElem float64) float64 {
 	if math.IsNaN(mag) || math.IsInf(mag, 0) {
 		return directivityFloor
@@ -308,15 +353,14 @@ func detailedArrayGainAt(f, dist, rolloff, hDeg, vDeg float64, p DirectivityPara
 		horn.Mode = DirectivityHorn
 		return DirectivityGain(f, hDeg, vDeg, horn)
 	}
+	refDist := detailedArrayRefDistM(p.ArrayLengthM)
 	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
-	refElems := buildDetailedElems(detailedArrayRefDistM(p.ArrayLengthM), 0, 0, 0, p)
+	refElems := buildDetailedElems(refDist, 0, 0, 0, p)
+	headroom := detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg, p)
 	if f <= 0 {
 		p0, rmsP0, hornP0 := evalDetailedPowAt(0, elems)
 		r0, refRmsP0, _ := evalDetailedPowAt(0, refElems)
-		ref := math.Max(math.Sqrt(r0), detailedArrayMinRef)
-		refRms := math.Max(math.Sqrt(refRmsP0), detailedArrayMinRef)
-		bound := math.Min(math.Sqrt(hornP0), math.Sqrt(rmsP0)/refRms)
-		return clampDetailedGain(math.Sqrt(p0)/ref, bound)
+		return finalizeDetailedGain(math.Sqrt(p0), math.Sqrt(rmsP0), math.Sqrt(hornP0), math.Sqrt(r0), math.Sqrt(refRmsP0), headroom)
 	}
 	// 1/3 オクターブ帯域内の対数等間隔サンプルで帯域平滑化(DetailedArraySpectrum と整合)
 	const samples = 7
@@ -336,10 +380,9 @@ func detailedArrayGainAt(f, dist, rolloff, hDeg, vDeg float64, p DirectivityPara
 	mag := math.Sqrt(sumP / samples)
 	rmsElem := math.Sqrt(sumRmsP / samples)
 	hornRms := math.Sqrt(sumHornP / samples)
-	ref := math.Max(math.Sqrt(sumRefP/samples), detailedArrayMinRef)
-	refRms := math.Max(math.Sqrt(sumRefRmsP/samples), detailedArrayMinRef)
-	bound := math.Min(hornRms, rmsElem/refRms)
-	return clampDetailedGain(mag/ref, bound)
+	ref := math.Sqrt(sumRefP / samples)
+	refRms := math.Sqrt(sumRefRmsP / samples)
+	return finalizeDetailedGain(mag, rmsElem, hornRms, ref, refRms, headroom)
 }
 
 // DetailedArraySpectrum は 0〜Nyquist の numBins 個の周波数ビンにおける PA 指向性ゲインを返す。
@@ -367,8 +410,10 @@ func DetailedArraySpectrum(dist, rolloff, hDeg, vDeg float64, p DirectivityParam
 		return out
 	}
 
+	refDist := detailedArrayRefDistM(p.ArrayLengthM)
 	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
-	refElems := buildDetailedElems(detailedArrayRefDistM(p.ArrayLengthM), 0, 0, 0, p)
+	refElems := buildDetailedElems(refDist, 0, 0, 0, p)
+	headroom := detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg, p)
 
 	powRaw := make([]float64, numBins)
 	rmsPow := make([]float64, numBins)
@@ -386,10 +431,7 @@ func DetailedArraySpectrum(dist, rolloff, hDeg, vDeg float64, p DirectivityParam
 	refSmooth := smoothPowerOctave(refPow)
 	refRmsSmooth := smoothPowerOctave(refRmsPow)
 	for k := 0; k < numBins; k++ {
-		ref := math.Max(refSmooth[k], detailedArrayMinRef)
-		refRms := math.Max(refRmsSmooth[k], detailedArrayMinRef)
-		bound := math.Min(hornSmooth[k], rmsSmooth[k]/refRms)
-		out[k] = clampDetailedGain(magSmooth[k]/ref, bound)
+		out[k] = finalizeDetailedGain(magSmooth[k], rmsSmooth[k], hornSmooth[k], refSmooth[k], refRmsSmooth[k], headroom)
 	}
 	return out
 }

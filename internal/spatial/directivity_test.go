@@ -726,3 +726,283 @@ func TestDetailedArrayExtremeSafety(t *testing.T) {
 		}
 	}
 }
+
+// octavePowerAvgDb は線形周波数ビン配列 spec から中心周波数 fc(Hz)の 1 オクターブ帯域
+// [fc/sqrt(2), fc*sqrt(2)] のパワー平均(dB)を返す。
+func octavePowerAvgDb(spec []float64, sr int, fc float64) float64 {
+	numBins := len(spec)
+	df := float64(sr) / float64(2*(numBins-1))
+	lo := int(math.Ceil(fc / math.Sqrt2 / df))
+	hi := int(math.Floor(fc * math.Sqrt2 / df))
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= numBins {
+		hi = numBins - 1
+	}
+	var sum float64
+	count := 0
+	for k := lo; k <= hi; k++ {
+		sum += spec[k] * spec[k]
+		count++
+	}
+	if count == 0 || sum <= 0 {
+		return directivityFloorDb
+	}
+	return 10 * math.Log10(sum/float64(count))
+}
+
+func TestDetailedArrayArenaFarFieldAndSplay(t *testing.T) {
+	const sr = 48000
+	const numBins = airGrid/2 + 1
+	const rolloff = 0.55
+
+	// アリーナ標準配置: L=(-12,0,8) yaw=-5 tilt=-10, R=(12,0,8) yaw=+5 tilt=-10, 中央35m 耳1.2m
+	aimL := SpeakerAim{YawDeg: -5, TiltDeg: -10}
+	aimR := SpeakerAim{YawDeg: 5, TiltDeg: -10}
+	hL, vL := SpeakerLocalAngles(-12, 0, 8, aimL, 0, 35, 1.2)
+	hR, vR := SpeakerLocalAngles(12, 0, 8, aimR, 0, 35, 1.2)
+	dL := math.Sqrt(12*12 + 35*35 + (1.2-8)*(1.2-8))
+	dR := math.Sqrt((-12)*(-12) + 35*35 + (1.2-8)*(1.2-8))
+	if math.Abs(dL-dR) > 1e-12 || math.Abs(hL+hR) > 1e-12 || math.Abs(vL-vR) > 1e-12 {
+		t.Fatalf("L/R arena geometry not symmetric: L=(d=%.4f,h=%.4f,v=%.4f) R=(d=%.4f,h=%.4f,v=%.4f)",
+			dL, hL, vL, dR, hR, vR)
+	}
+	t.Logf("arena center 35m (ear=1.2m): d=%.2fm L=(h=%.2f°,v=%.2f°) R=(h=%.2f°,v=%.2f°)", dL, hL, vL, hR, vR)
+
+	bands := []float64{2000, 4000, 8000}
+	splays := []float64{0, 4, 30}
+	avgDb := make(map[float64][]float64, len(splays))
+	for _, splay := range splays {
+		p := DirectivityParams{
+			Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+			ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: splay,
+		}
+		specL := DetailedArraySpectrum(dL, rolloff, hL, vL, p, sr, numBins)
+		specR := DetailedArraySpectrum(dR, rolloff, hR, vR, p, sr, numBins)
+		for k := range specL {
+			if math.Abs(specL[k]-specR[k]) > 1e-12 {
+				t.Fatalf("splay=%.0f° bin %d L/R mismatch: %v vs %v", splay, k, specL[k], specR[k])
+			}
+		}
+		vals := make([]float64, len(bands))
+		for i, fc := range bands {
+			vals[i] = octavePowerAvgDb(specL, sr, fc)
+		}
+		avgDb[splay] = vals
+		t.Logf("arena 35m (N=8, L=2.4m, splay=%2.0f°): 2kHz=%+.2fdB 4kHz=%+.2fdB 8kHz=%+.2fdB (1-oct power avg, L=R)",
+			splay, vals[0], vals[1], vals[2])
+	}
+
+	// 既定(splay=4°)で遠方の強め合いが頭打ちで消えず、各帯域で十分な正の利得が出ること
+	for i, fc := range bands {
+		if avgDb[4][i] <= 1.5 {
+			t.Errorf("default splay=4° lost far-field constructive gain at %.0f Hz: %+.2f dB", fc, avgDb[4][i])
+		}
+	}
+	// 開き角 0°/4°/30° の間で明確な差が出ること
+	for i, fc := range bands {
+		maxV := math.Max(avgDb[0][i], math.Max(avgDb[4][i], avgDb[30][i]))
+		minV := math.Min(avgDb[0][i], math.Min(avgDb[4][i], avgDb[30][i]))
+		spread := maxV - minV
+		t.Logf("arena 35m %.0fHz splay spread (0/4/30°): %.2f dB", fc, spread)
+		if spread < 2.0 {
+			t.Errorf("insufficient splay separation at %.0f Hz: spread=%.2f dB (0°=%+.2f, 4°=%+.2f, 30°=%+.2f)",
+				fc, spread, avgDb[0][i], avgDb[4][i], avgDb[30][i])
+		}
+	}
+}
+
+func TestDetailedArrayBoundHeadroomSafety(t *testing.T) {
+	const sr = 48000
+	const numBins = airGrid/2 + 1
+	p := DirectivityParams{
+		Mode: DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+		ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4,
+	}
+
+	// 1. 基準距離 max(10m, 4L) は会場に依存しない固定式
+	if got := detailedArrayRefDistM(2.4); got != 10.0 {
+		t.Errorf("refDist(2.4m)=%v, want 10", got)
+	}
+	if got := detailedArrayRefDistM(4.0); got != 16.0 {
+		t.Errorf("refDist(4.0m)=%v, want 16", got)
+	}
+	if got := detailedArrayRefDistM(10.0); got != 40.0 {
+		t.Errorf("refDist(10.0m)=%v, want 40", got)
+	}
+
+	// 2. 基準距離以内では余裕係数=1.0、従来 bound を超えない
+	for _, tc := range []struct {
+		l float64
+		d float64
+	}{
+		{2.4, 2}, {2.4, 5}, {2.4, 10}, {10.0, 35}, {10.0, 40},
+	} {
+		pt := p
+		pt.ArrayLengthM = tc.l
+		refDist := detailedArrayRefDistM(tc.l)
+		if hr := detailedArrayBoundHeadroom(tc.d, refDist, 0, 0, pt); hr != 1.0 {
+			t.Errorf("L=%.1f d=%.1f <= refDist=%.1f: headroom=%v, want 1.0", tc.l, tc.d, refDist, hr)
+		}
+		elems := buildDetailedElems(tc.d, 0.55, 0, 0, pt)
+		refElems := buildDetailedElems(refDist, 0, 0, 0, pt)
+		spec := DetailedArraySpectrum(tc.d, 0.55, 0, 0, pt, sr, numBins)
+		df := float64(sr) / airGrid
+		rmsPow := make([]float64, numBins)
+		hornPow := make([]float64, numBins)
+		refRmsPow := make([]float64, numBins)
+		for k := 0; k < numBins; k++ {
+			f := float64(k) * df
+			_, rmsPow[k], hornPow[k] = evalDetailedPowAt(f, elems)
+			_, refRmsPow[k], _ = evalDetailedPowAt(f, refElems)
+		}
+		rmsSm := smoothPowerOctave(rmsPow)
+		hornSm := smoothPowerOctave(hornPow)
+		refRmsSm := smoothPowerOctave(refRmsPow)
+		for k := 0; k < numBins; k++ {
+			refRms := math.Max(refRmsSm[k], detailedArrayMinRef)
+			bound := math.Min(hornSm[k], rmsSm[k]/refRms)
+			if spec[k] > bound+1e-12 {
+				t.Fatalf("L=%.1f d=%.1f bin %d exceeded base bound: %v > %v", tc.l, tc.d, k, spec[k], bound)
+			}
+		}
+		for _, f := range []float64{0, 1000, 4000, 8000} {
+			g := detailedArrayGainAt(f, tc.d, 0.55, 0, 0, pt)
+			if g < directivityFloor-1e-12 || g > MaxGain+1e-12 {
+				t.Fatalf("L=%.1f d=%.1f f=%.0f invalid gain: %v", tc.l, tc.d, f, g)
+			}
+		}
+	}
+
+	// 3. 正面の距離比平方根 1..2 クランプと遠方上限
+	for _, tc := range []struct {
+		d, want float64
+	}{
+		{10.0, 1.0},
+		{22.5, 1.5},
+		{40.0, 2.0},
+		{100.0, 2.0},
+	} {
+		if got := detailedArrayBoundHeadroom(tc.d, 10.0, 0, 0, p); math.Abs(got-tc.want) > 1e-12 {
+			t.Errorf("on-axis headroom(d=%.1f)=%v, want %v", tc.d, got, tc.want)
+		}
+	}
+
+	// 4. MaxGain と分母下限の維持、複素和を直接ブーストしないこと
+	if got := finalizeDetailedGain(10, 10, 10, 0.5, 0.5, 2.0); got != MaxGain {
+		t.Errorf("MaxGain cap broken: got=%v, want %v", got, MaxGain)
+	}
+	if got := finalizeDetailedGain(0.5, 10, 10, 0.01, 0.01, 2.0); math.Abs(got-0.5/detailedArrayMinRef) > 1e-12 {
+		t.Errorf("ref denominator floor broken: got=%v, want %v", got, 0.5/detailedArrayMinRef)
+	}
+	if got := finalizeDetailedGain(10, 1.0, 10, 1.0, 0.01, 1.0); math.Abs(got-MaxGain) > 1e-12 {
+		t.Errorf("refRms denominator floor broken: got=%v, want %v", got, MaxGain)
+	}
+	// headroom が大きくても複素和自体(mag/refSafe)は増えない
+	if got := finalizeDetailedGain(0.5, 1.0, 1.0, 1.0, 1.0, 2.0); math.Abs(got-0.5) > 1e-12 {
+		t.Errorf("headroom must not boost raw complex sum: got=%v, want 0.5", got)
+	}
+	// 単一周波数経路とスペクトル経路の整合(遠方 d=35m, DC は完全一致)
+	spec35 := DetailedArraySpectrum(35, 0.55, -14, -1, p, sr, numBins)
+	dcSingle := detailedArrayGainAt(0, 35, 0.55, -14, -1, p)
+	if math.Abs(dcSingle-spec35[0]) > 1e-12 {
+		t.Errorf("DC single-freq vs spectrum mismatch: %v vs %v", dcSingle, spec35[0])
+	}
+	df := float64(sr) / airGrid
+	for _, f := range []float64{500, 1000, 2000, 4000, 8000} {
+		k := int(math.Round(f / df))
+		sg := detailedArrayGainAt(float64(k)*df, 35, 0.55, -14, -1, p)
+		diffDb := math.Abs(20 * math.Log10(sg/spec35[k]))
+		if diffDb > 0.6 {
+			t.Errorf("d=35m %.0fHz single-freq vs spectrum diff %.2f dB (single=%.4f spec=%.4f)", f, diffDb, sg, spec35[k])
+		}
+	}
+
+	// 5. 後方(|h|>=90°)はワイドホーンでも余裕 1.0、角度単調性・極連続性・境界連続性
+	for _, horiz := range []float64{90, 170} {
+		pw := p
+		pw.HorizDeg = horiz
+		for _, h := range []float64{-180, -120, -90, 90, 120, 180} {
+			for _, v := range []float64{-15, 0, 15} {
+				if hr := detailedArrayBoundHeadroom(100, 10, h, v, pw); hr != 1.0 {
+					t.Errorf("rear headroom not 1.0 (horiz=%.0f h=%.0f v=%.0f): %v", horiz, h, v, hr)
+				}
+			}
+		}
+	}
+	// 後方 d=35m 8kHz はフロア付近に留まる
+	specRear := DetailedArraySpectrum(35, 0.55, 180, 0, p, sr, numBins)
+	if gDb := 20 * math.Log10(specRear[int(math.Round(8000/df))]); gDb > -23.0 || gDb < directivityFloorDb-0.05 {
+		t.Errorf("rear d=35m 8kHz unexpected gain: %.2f dB", gDb)
+	}
+	// 水平・垂直の滑らかな単調減衰
+	prevH := 2.1
+	for h := 0.0; h <= 90.0; h += 1.0 {
+		hr := detailedArrayBoundHeadroom(40, 10, h, 0, p)
+		if hr > prevH+1e-12 || hr < 1.0 {
+			t.Errorf("non-monotonic horiz headroom at h=%.0f: %v > %v", h, hr, prevH)
+			break
+		}
+		prevH = hr
+	}
+	prevV := 2.1
+	for v := 0.0; v <= 90.0; v += 1.0 {
+		hr := detailedArrayBoundHeadroom(40, 10, 0, v, p)
+		if hr > prevV+1e-12 || hr < 1.0 {
+			t.Errorf("non-monotonic vert headroom at v=%.0f: %v > %v", v, hr, prevV)
+			break
+		}
+		prevV = hr
+	}
+	// h=89->90->91 の境界連続性
+	if d := math.Abs(detailedArrayBoundHeadroom(40, 10, 89, 0, p) - detailedArrayBoundHeadroom(40, 10, 90, 0, p)); d > 0.02 {
+		t.Errorf("discontinuity near h=90°: diff=%v", d)
+	}
+	// 遠方 d=35m 極付近(±90°)の水平角非依存
+	for _, v := range []float64{-90, 90} {
+		a := DetailedArraySpectrum(35, 0.55, 0, v, p, sr, 257)
+		b := DetailedArraySpectrum(35, 0.55, 180, v, p, sr, 257)
+		for k := range a {
+			if math.Abs(a[k]-b[k]) > 1e-12 {
+				t.Errorf("far pole v=%.0f bin %d depends on hDeg: %v vs %v", v, k, a[k], b[k])
+				break
+			}
+		}
+	}
+
+	// 6. 非有限値・負値・大回転角の境界安全性
+	for _, d := range []float64{0, -5, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if hr := detailedArrayBoundHeadroom(d, 10, 0, 0, p); hr != 1.0 {
+			t.Errorf("invalid dist=%v: headroom=%v, want 1.0", d, hr)
+		}
+	}
+	for _, rd := range []float64{0, -10, math.NaN(), math.Inf(1)} {
+		if hr := detailedArrayBoundHeadroom(35, rd, 0, 0, p); hr != 1.0 {
+			t.Errorf("invalid refDist=%v: headroom=%v, want 1.0", rd, hr)
+		}
+	}
+	for _, h := range []float64{-1000, -540, -180, 180, 540, 1000, math.NaN(), math.Inf(1)} {
+		hr := detailedArrayBoundHeadroom(40, 10, h, 0, p)
+		if math.IsNaN(hr) || math.IsInf(hr, 0) || hr < 1.0 || hr > 2.0 {
+			t.Errorf("invalid headroom for h=%v: %v", h, hr)
+		}
+		if (h == -540 || h == 540) && hr != 1.0 {
+			t.Errorf("wrapped rear h=%v: headroom=%v, want 1.0", h, hr)
+		}
+	}
+	// 遠方での NaN/Inf 入力に対するスペクトル・単一周波数の安全性
+	bad := DirectivityParams{
+		Mode: DirectivityLineArrayDetailed, HorizDeg: math.NaN(), VertDeg: math.Inf(1),
+		ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: math.NaN(),
+	}
+	badSpec := DetailedArraySpectrum(40, math.NaN(), math.Inf(1), math.NaN(), bad, sr, numBins)
+	for k, g := range badSpec {
+		if math.IsNaN(g) || math.IsInf(g, 0) || g < directivityFloor-1e-12 || g > MaxGain+1e-12 {
+			t.Fatalf("bad far spec bin %d invalid: %v", k, g)
+		}
+	}
+	if g := detailedArrayGainAt(4000, 40, math.NaN(), math.Inf(1), math.NaN(), bad); math.IsNaN(g) || math.IsInf(g, 0) || g < directivityFloor-1e-12 || g > MaxGain+1e-12 {
+		t.Fatalf("bad far single-freq gain invalid: %v", g)
+	}
+}
