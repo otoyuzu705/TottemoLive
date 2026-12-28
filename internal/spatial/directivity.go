@@ -474,6 +474,18 @@ func DirectivityFIR(hDeg, vDeg float64, p DirectivityParams, sr int) []float32 {
 	})
 }
 
+// DirectFilterGroupDelay は combineFIRsWithRolloff が返す線形位相 FIR の群遅延(サンプル)を返す。
+// フィルタが使われない(nil)ときは 0。再生計算(NewDirectStream)と同じ条件分岐。
+func DirectFilterGroupDelay(dist, airScale float64, dir DirectivityParams) int {
+	if dir.Active() {
+		return (dirTaps - 1) / 2
+	}
+	if dist > 0 && airScale > 0 {
+		return AirGroupDelay
+	}
+	return 0
+}
+
 // CombineFIRs は空気吸収(＋FOH補正)と PA 指向性を1本の線形位相FIRにまとめる。
 // どちらも無効なら nil(従来経路とビット一致)。指向性が無効なときは空気吸収FIR(長さ airTaps)とビット一致。
 // 指向性が有効なときは長さ dirTaps、直流正規化なし(群遅延 (dirTaps-1)/2)。

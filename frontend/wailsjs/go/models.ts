@@ -647,6 +647,8 @@ export namespace render {
 	    centerMainDb: number;
 	    fillZeroDb: number;
 	    fillMinusMainDb: number;
+	    currentFillMinusMainDb: number;
+	    hasCurrentFillDb: boolean;
 	    points: number[][];
 	    bandsHz: number[];
 	
@@ -664,6 +666,8 @@ export namespace render {
 	        this.centerMainDb = source["centerMainDb"];
 	        this.fillZeroDb = source["fillZeroDb"];
 	        this.fillMinusMainDb = source["fillMinusMainDb"];
+	        this.currentFillMinusMainDb = source["currentFillMinusMainDb"];
+	        this.hasCurrentFillDb = source["hasCurrentFillDb"];
 	        this.points = source["points"];
 	        this.bandsHz = source["bandsHz"];
 	    }

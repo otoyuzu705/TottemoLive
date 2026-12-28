@@ -70,10 +70,15 @@ export interface MainHeatmapProjectLike {
   venue: {
     preset: string
     speakers: readonly MainHeatmapSpeakerLike[]
+    subs?: readonly unknown[]
     fills?: readonly MainHeatmapFillLike[]
     mainMuted?: boolean
     subMuted?: boolean
     solo?: string
+  }
+  sub?: {
+    enabled?: string
+    crossoverHz?: number
   }
   listener: {
     x?: number
@@ -95,8 +100,8 @@ export type MainTargetSelection =
   | { kind: 'all' }
   | { kind: 'main' }
   | { kind: 'fill' }
-  | { kind: 'speaker'; index: number }
-  | { kind: 'fillSingle'; index: number }
+  | { kind: 'speaker'; id: string }
+  | { kind: 'fillSingle'; id: string }
 
 export interface MainTargetOption {
   value: string
@@ -104,11 +109,36 @@ export interface MainTargetOption {
   selection: MainTargetSelection
 }
 
-export function mainTargetToRequestFields(sel: MainTargetSelection): {
+export interface MainTargetRequestFields {
   target: string
   speakerIndex: number
   fillIndex?: number
-} {
+}
+
+export interface MainDiffBaselineVenueLike {
+  speakers: readonly { id: string }[]
+  fills?: readonly { id: string; muted?: boolean }[]
+  mainMuted?: boolean
+  subMuted?: boolean
+  solo?: string
+}
+
+export function isSameMainTargetSelection(a: MainTargetSelection, b: MainTargetSelection): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'speaker' && b.kind === 'speaker') return a.id === b.id
+  if (a.kind === 'fillSingle' && b.kind === 'fillSingle') return a.id === b.id
+  return true
+}
+
+/**
+ * ID ベースの対象選択を、指定プロジェクトの speakerIndex / fillIndex へ解決する。
+ * 選んだ ID がそのプロジェクトに存在しない場合は null を返す(別の台同士の差を出さない)。
+ */
+export function resolveMainTargetRequestFields(
+  sel: MainTargetSelection,
+  speakers: readonly { id: string }[],
+  fills?: readonly { id: string }[],
+): MainTargetRequestFields | null {
   switch (sel.kind) {
     case 'all':
       return { target: '', speakerIndex: -1 }
@@ -116,17 +146,18 @@ export function mainTargetToRequestFields(sel: MainTargetSelection): {
       return { target: 'main', speakerIndex: -1 }
     case 'fill':
       return { target: 'fill', speakerIndex: -1 }
-    case 'speaker':
-      return { target: '', speakerIndex: sel.index }
-    case 'fillSingle':
-      return { target: 'fill', speakerIndex: -1, fillIndex: sel.index }
+    case 'speaker': {
+      const idx = speakers.findIndex((s) => s.id === sel.id)
+      return idx >= 0 ? { target: '', speakerIndex: idx } : null
+    }
+    case 'fillSingle': {
+      const idx = (fills ?? []).findIndex((f) => f.id === sel.id)
+      return idx >= 0 ? { target: 'fill', speakerIndex: -1, fillIndex: idx } : null
+    }
   }
 }
 
-export function formatMainTargetValue(sel: MainTargetSelection, hasFills: boolean): string {
-  if (!hasFills) {
-    return sel.kind === 'speaker' ? String(sel.index) : '-1'
-  }
+export function formatMainTargetValue(sel: MainTargetSelection): string {
   switch (sel.kind) {
     case 'all':
       return 'all'
@@ -135,9 +166,9 @@ export function formatMainTargetValue(sel: MainTargetSelection, hasFills: boolea
     case 'fill':
       return 'fill'
     case 'speaker':
-      return `speaker:${sel.index}`
+      return `speaker:${sel.id}`
     case 'fillSingle':
-      return `fill:${sel.index}`
+      return `fill:${sel.id}`
   }
 }
 
@@ -146,20 +177,20 @@ export function parseMainTargetValue(value: string): MainTargetSelection {
   if (value === 'main') return { kind: 'main' }
   if (value === 'fill') return { kind: 'fill' }
   if (value.startsWith('speaker:')) {
-    const idx = parseInt(value.slice('speaker:'.length), 10)
-    return Number.isInteger(idx) && idx >= 0 ? { kind: 'speaker', index: idx } : { kind: 'all' }
+    const id = value.slice('speaker:'.length)
+    return id ? { kind: 'speaker', id } : { kind: 'all' }
   }
   if (value.startsWith('fill:')) {
-    const idx = parseInt(value.slice('fill:'.length), 10)
-    return Number.isInteger(idx) && idx >= 0 ? { kind: 'fillSingle', index: idx } : { kind: 'all' }
+    const id = value.slice('fill:'.length)
+    return id ? { kind: 'fillSingle', id } : { kind: 'all' }
   }
-  const legacyIdx = parseInt(value, 10)
-  return Number.isInteger(legacyIdx) && legacyIdx >= 0 ? { kind: 'speaker', index: legacyIdx } : { kind: 'all' }
+  return { kind: 'all' }
 }
 
 /**
  * 分布の「対象」選択肢を作る。
- * フィルが無いときは従来と同じ「全台」+各メインスピーカーだけを返す。
+ * フィルが無いときは「全台」+各メインスピーカーだけを返す。
+ * 値には番号でなく ID を使い、削除・並べ替えでも別の台を指さないようにする。
  */
 export function buildMainTargetOptions(
   speakers: readonly { id: string }[],
@@ -168,11 +199,11 @@ export function buildMainTargetOptions(
   const fillList = fills ?? []
   if (fillList.length === 0) {
     return [
-      { value: '-1', label: '全台', selection: { kind: 'all' } },
-      ...speakers.map((s, i) => ({
-        value: String(i),
+      { value: 'all', label: '全台', selection: { kind: 'all' } },
+      ...speakers.map((s) => ({
+        value: `speaker:${s.id}`,
         label: s.id,
-        selection: { kind: 'speaker' as const, index: i },
+        selection: { kind: 'speaker' as const, id: s.id },
       })),
     ]
   }
@@ -180,39 +211,76 @@ export function buildMainTargetOptions(
     { value: 'all', label: '全台+補助', selection: { kind: 'all' } },
     { value: 'main', label: 'メインだけ', selection: { kind: 'main' } },
     { value: 'fill', label: '補助だけ', selection: { kind: 'fill' } },
-    ...speakers.map((s, i) => ({
-      value: `speaker:${i}`,
+    ...speakers.map((s) => ({
+      value: `speaker:${s.id}`,
       label: s.id,
-      selection: { kind: 'speaker' as const, index: i },
+      selection: { kind: 'speaker' as const, id: s.id },
     })),
-    ...fillList.map((f, i) => ({
-      value: `fill:${i}`,
+    ...fillList.map((f) => ({
+      value: `fill:${f.id}`,
       label: f.id,
-      selection: { kind: 'fillSingle' as const, index: i },
+      selection: { kind: 'fillSingle' as const, id: f.id },
     })),
   ]
 }
 
+/**
+ * 現在のスピーカー・フィル一覧に対して選択を検証する。
+ * 比較元に無い台も選べるようにするため、ここでは比較元の有無で全台へ戻さない。
+ * 選んだ台が現在のプロジェクトから消えたときだけ全台へ戻す。
+ */
 export function sanitizeMainTarget(
   sel: MainTargetSelection,
-  speakerCount: number,
-  fillCount: number,
-  baselineSpeakerCount?: number,
-  baselineFillCount?: number,
+  speakers: readonly { id: string }[],
+  fills?: readonly { id: string }[],
 ): MainTargetSelection {
+  const fillList = fills ?? []
   if (sel.kind === 'speaker') {
-    const idx = sanitizeSpeakerIndex(sel.index, speakerCount, baselineSpeakerCount)
-    return idx >= 0 ? { kind: 'speaker', index: idx } : { kind: 'all' }
+    return speakers.some((s) => s.id === sel.id) ? sel : { kind: 'all' }
   }
-  if (fillCount === 0 && (sel.kind === 'main' || sel.kind === 'fill' || sel.kind === 'fillSingle')) {
+  if (fillList.length === 0 && (sel.kind === 'main' || sel.kind === 'fill' || sel.kind === 'fillSingle')) {
     return { kind: 'all' }
   }
   if (sel.kind === 'fillSingle') {
-    if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= fillCount) return { kind: 'all' }
-    if (baselineFillCount !== undefined && sel.index >= baselineFillCount) return { kind: 'all' }
-    return sel
+    return fillList.some((f) => f.id === sel.id) ? sel : { kind: 'all' }
   }
   return sel
+}
+
+/**
+ * 現在の対象について「比較元との差」を無効にする短い理由を返す(有効なら空文字)。
+ * - 単体のスピーカー/フィルが比較元に無い(ID不一致)場合は無効。
+ * - 対象「補助だけ」で、比較元にフィルが0台または補助が1台も鳴らない場合は無効。
+ */
+export function getMainDiffDisabledReason(
+  sel: MainTargetSelection,
+  baselineVenue: MainDiffBaselineVenueLike | null | undefined,
+): string {
+  if (!baselineVenue) return ''
+  const baseSpeakers = baselineVenue.speakers
+  const baseFills = baselineVenue.fills ?? []
+  if (sel.kind === 'speaker') {
+    if (!baseSpeakers.some((s) => s.id === sel.id)) {
+      return '比較元にこのスピーカーがありません'
+    }
+  } else if (sel.kind === 'fillSingle') {
+    if (!baseFills.some((f) => f.id === sel.id)) {
+      return '比較元にこの補助スピーカーがありません'
+    }
+  } else if (sel.kind === 'fill') {
+    if (baseFills.length === 0) {
+      return '比較元に補助スピーカーがありません'
+    }
+    const solo =
+      baselineVenue.solo === 'main' || baselineVenue.solo === 'sub' || baselineVenue.solo === 'fill'
+        ? baselineVenue.solo
+        : ''
+    const anyAudible = baseFills.some((f) => (solo !== '' ? solo === 'fill' : !f.muted))
+    if (!anyAudible) {
+      return '比較元で補助が鳴っていません'
+    }
+  }
+  return ''
 }
 
 export function isSingleTargetSelection(sel: MainTargetSelection): boolean {
@@ -223,9 +291,10 @@ export function sanitizeMainMetricForTarget(
   metric: MainMetric,
   sel: MainTargetSelection,
   hasBaseline: boolean,
+  diffDisabled = false,
 ): MainMetric {
   if (metric === 'interference' && isSingleTargetSelection(sel)) return 'level'
-  if (metric === 'diff' && !hasBaseline) return 'level'
+  if (metric === 'diff' && (!hasBaseline || diffDisabled)) return 'level'
   return metric
 }
 
@@ -520,6 +589,7 @@ function mainCommonProjectKeyParts(
 
   // Go MainHeatmapFor / MainSeatLevelFor の分岐に合わせて、結果に影響する系統・フィルだけを含める。
   // subMuted や、対象外・ミュート済みのフィル、fill.id はキーに含めない。
+  // メインとフィルを一緒に足すときだけ、サブの有効状態(台数を含む)とクロスオーバーを含める。
   let targetKeyPart: unknown = null
   if (fillIdx !== null) {
     const f = fills[fillIdx]
@@ -533,7 +603,11 @@ function mainCommonProjectKeyParts(
   } else {
     const mainOn = solo !== '' ? solo === 'main' : !p.venue.mainMuted
     const audibleFills = fills.filter((f) => (solo !== '' ? solo === 'fill' : !f.muted))
-    if (!mainOn || audibleFills.length > 0) {
+    if (mainOn && audibleFills.length > 0) {
+      const subCount = p.venue.subs?.length ?? 0
+      const subsActive = p.sub?.enabled === 'on' && subCount > 0
+      targetKeyPart = ['all', mainOn, audibleFills.map(fillKeyTuple), [subsActive, subCount, subsActive ? (p.sub?.crossoverHz ?? 0) : 0]]
+    } else if (!mainOn) {
       targetKeyPart = ['all', mainOn, audibleFills.map(fillKeyTuple)]
     }
   }

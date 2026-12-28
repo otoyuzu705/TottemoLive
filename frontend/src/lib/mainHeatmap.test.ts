@@ -18,6 +18,8 @@ import {
   computeMainSeatDisplayDb,
   formatBandLabel,
   formatMainTargetValue,
+  getMainDiffDisabledReason,
+  isSameMainTargetSelection,
   mainFringeResolutionNote,
   mainHeatmapCanvasSize,
   mainHeatmapColor,
@@ -25,9 +27,9 @@ import {
   mainHeatmapGridSize,
   mainHeatmapZeroPercent,
   mainInterferenceNote,
-  mainTargetToRequestFields,
   parseHeatmapMode,
   parseMainTargetValue,
+  resolveMainTargetRequestFields,
   sanitizeMainMetric,
   sanitizeMainMetricForTarget,
   sanitizeMainTarget,
@@ -353,19 +355,19 @@ test('mainFringeResolutionNote and mainInterferenceNote match conditions and wor
   assert.equal(mainInterferenceNote('interference', 'uncorrelated', 0, 2), '')
 })
 
-test('buildMainTargetOptions preserves legacy options without fills and adds fill options when fills exist', () => {
+test('buildMainTargetOptions uses IDs, keeps missing baseline fills selectable, and disables diff appropriately', () => {
   const speakers = [{ id: 'L' }, { id: 'R' }]
   const noFillOpts = buildMainTargetOptions(speakers, [])
   assert.deepEqual(
     noFillOpts.map((o) => [o.value, o.label]),
     [
-      ['-1', '全台'],
-      ['0', 'L'],
-      ['1', 'R'],
+      ['all', '全台'],
+      ['speaker:L', 'L'],
+      ['speaker:R', 'R'],
     ],
   )
-  assert.equal(formatMainTargetValue({ kind: 'all' }, false), '-1')
-  assert.equal(formatMainTargetValue({ kind: 'speaker', index: 1 }, false), '1')
+  assert.equal(formatMainTargetValue({ kind: 'all' }), 'all')
+  assert.equal(formatMainTargetValue({ kind: 'speaker', id: 'R' }), 'speaker:R')
 
   const fills = [{ id: 'FF1' }, { id: 'FF2' }]
   const fillOpts = buildMainTargetOptions(speakers, fills)
@@ -375,29 +377,110 @@ test('buildMainTargetOptions preserves legacy options without fills and adds fil
       ['all', '全台+補助'],
       ['main', 'メインだけ'],
       ['fill', '補助だけ'],
-      ['speaker:0', 'L'],
-      ['speaker:1', 'R'],
-      ['fill:0', 'FF1'],
-      ['fill:1', 'FF2'],
+      ['speaker:L', 'L'],
+      ['speaker:R', 'R'],
+      ['fill:FF1', 'FF1'],
+      ['fill:FF2', 'FF2'],
     ],
   )
   assert.deepEqual(parseMainTargetValue('all'), { kind: 'all' })
+  assert.deepEqual(parseMainTargetValue('-1'), { kind: 'all' })
   assert.deepEqual(parseMainTargetValue('main'), { kind: 'main' })
   assert.deepEqual(parseMainTargetValue('fill'), { kind: 'fill' })
-  assert.deepEqual(parseMainTargetValue('speaker:1'), { kind: 'speaker', index: 1 })
-  assert.deepEqual(parseMainTargetValue('fill:0'), { kind: 'fillSingle', index: 0 })
+  assert.deepEqual(parseMainTargetValue('speaker:R'), { kind: 'speaker', id: 'R' })
+  assert.deepEqual(parseMainTargetValue('fill:FF1'), { kind: 'fillSingle', id: 'FF1' })
 
-  assert.deepEqual(mainTargetToRequestFields({ kind: 'all' }), { target: '', speakerIndex: -1 })
-  assert.deepEqual(mainTargetToRequestFields({ kind: 'main' }), { target: 'main', speakerIndex: -1 })
-  assert.deepEqual(mainTargetToRequestFields({ kind: 'fill' }), { target: 'fill', speakerIndex: -1 })
-  assert.deepEqual(mainTargetToRequestFields({ kind: 'fillSingle', index: 1 }), { target: 'fill', speakerIndex: -1, fillIndex: 1 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'all' }, speakers, fills), { target: '', speakerIndex: -1 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'main' }, speakers, fills), { target: 'main', speakerIndex: -1 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'fill' }, speakers, fills), { target: 'fill', speakerIndex: -1 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'fillSingle', id: 'FF2' }, speakers, fills), { target: 'fill', speakerIndex: -1, fillIndex: 1 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'speaker', id: 'R' }, speakers, fills), { target: '', speakerIndex: 1 })
 
-  // Sanitize target & metric
-  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', index: 1 }, 2, 0), { kind: 'all' })
-  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', index: 1 }, 2, 2, 2, 1), { kind: 'all' })
-  assert.deepEqual(sanitizeMainTarget({ kind: 'main' }, 2, 0), { kind: 'all' })
-  assert.equal(sanitizeMainMetricForTarget('interference', { kind: 'fillSingle', index: 0 }, false), 'level')
+  // FF2 を選んだまま FF1 を消しても、現在と基準でそれぞれ ID から正しい番号を引く(別台比較しない)
+  const fillsWithoutFF1 = [{ id: 'FF2' }]
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', id: 'FF2' }, speakers, fillsWithoutFF1), { kind: 'fillSingle', id: 'FF2' })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'fillSingle', id: 'FF2' }, speakers, fillsWithoutFF1), { target: 'fill', speakerIndex: -1, fillIndex: 0 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'fillSingle', id: 'FF2' }, speakers, fills), { target: 'fill', speakerIndex: -1, fillIndex: 1 })
+  assert.equal(resolveMainTargetRequestFields({ kind: 'fillSingle', id: 'FF1' }, speakers, fillsWithoutFF1), null)
+
+  // 選んだ台が現在から消えたら全台に戻す
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', id: 'FF1' }, speakers, fillsWithoutFF1), { kind: 'all' })
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', id: 'FF2' }, speakers, []), { kind: 'all' })
+  assert.deepEqual(sanitizeMainTarget({ kind: 'main' }, speakers, []), { kind: 'all' })
+
+  // メインの台も同じ: R を選んだまま L を消しても R のまま(index 0 vs 比較元 index 1)
+  const speakersWithoutL = [{ id: 'R' }]
+  assert.deepEqual(sanitizeMainTarget({ kind: 'speaker', id: 'R' }, speakersWithoutL, []), { kind: 'speaker', id: 'R' })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'speaker', id: 'R' }, speakersWithoutL, []), { target: '', speakerIndex: 0 })
+  assert.deepEqual(resolveMainTargetRequestFields({ kind: 'speaker', id: 'R' }, speakers, []), { target: '', speakerIndex: 1 })
+  assert.deepEqual(sanitizeMainTarget({ kind: 'speaker', id: 'L' }, speakersWithoutL, []), { kind: 'all' })
+
+  assert.equal(isSameMainTargetSelection({ kind: 'fillSingle', id: 'FF1' }, { kind: 'fillSingle', id: 'FF1' }), true)
+  assert.equal(isSameMainTargetSelection({ kind: 'fillSingle', id: 'FF1' }, { kind: 'fillSingle', id: 'FF2' }), false)
+
+  // 比較元に無いフィルも選択自体は維持し、「比較元との差」だけを無効にする
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', id: 'FF2' }, speakers, fills), { kind: 'fillSingle', id: 'FF2' })
+  const baseWithOnlyFF1 = { speakers, fills: [{ id: 'FF1' }], solo: '' }
+  assert.equal(getMainDiffDisabledReason({ kind: 'fillSingle', id: 'FF1' }, baseWithOnlyFF1), '')
+  assert.notEqual(getMainDiffDisabledReason({ kind: 'fillSingle', id: 'FF2' }, baseWithOnlyFF1), '')
+  assert.notEqual(getMainDiffDisabledReason({ kind: 'speaker', id: 'C' }, baseWithOnlyFF1), '')
+  assert.equal(sanitizeMainMetricForTarget('diff', { kind: 'fillSingle', id: 'FF2' }, true, true), 'level')
+  assert.equal(sanitizeMainMetricForTarget('diff', { kind: 'fillSingle', id: 'FF1' }, true, false), 'diff')
+
+  // 対象「補助だけ」は、比較元にフィルが0台または鳴るフィルが無いとき「比較元との差」を無効にする
+  assert.notEqual(getMainDiffDisabledReason({ kind: 'fill' }, { speakers, fills: [] }), '')
+  assert.notEqual(getMainDiffDisabledReason({ kind: 'fill' }, { speakers, fills: [{ id: 'FF1', muted: true }] }), '')
+  assert.notEqual(getMainDiffDisabledReason({ kind: 'fill' }, { speakers, fills: [{ id: 'FF1', muted: false }], solo: 'main' }), '')
+  assert.equal(getMainDiffDisabledReason({ kind: 'fill' }, { speakers, fills: [{ id: 'FF1', muted: true }], solo: 'fill' }), '')
+  assert.equal(getMainDiffDisabledReason({ kind: 'fill' }, { speakers, fills: [{ id: 'FF1', muted: false }] }), '')
+
+  assert.equal(sanitizeMainMetricForTarget('interference', { kind: 'fillSingle', id: 'FF1' }, false), 'level')
   assert.equal(sanitizeMainMetricForTarget('interference', { kind: 'fill' }, false), 'interference')
+})
+
+test('main heatmap request key includes sub active state and crossover only when mixing mains and audible fills', () => {
+  const fillA = { id: 'FF1', x: -2, y: 0, z: 1.4, aimYawDeg: 0, aimTiltDeg: -2, input: 'mono', gainDb: -3, delayMs: 10, lowCutHz: 120, horizDeg: 100, vertDeg: 60, muted: false }
+  const fillMuted = { ...fillA, id: 'FF2', muted: true }
+  const pNoFill: MainHeatmapProjectLike = {
+    ...baseProject(),
+    venue: { ...baseProject().venue, subs: [{ id: 'SubL', x: -7, y: 1, z: 0.3 }], fills: [] },
+    sub: { enabled: 'off', crossoverHz: 80 },
+  }
+  const reqAll: render.MainHeatmapRequest = { hz: 500, cols: 45, rows: 39, speakerIndex: -1, signal: 'identical' }
+  // フィルが無いときはサブ状態・クロスオーバーをキーに含めない
+  assert.equal(
+    buildMainRequestKey({ ...pNoFill, sub: { enabled: 'on', crossoverHz: 150 } }, reqAll, 80, 70),
+    buildMainRequestKey(pNoFill, reqAll, 80, 70),
+  )
+  // 鳴るフィルが0台のときも含めない
+  const pOnlyMuted: MainHeatmapProjectLike = { ...pNoFill, venue: { ...pNoFill.venue, fills: [fillMuted] } }
+  assert.equal(
+    buildMainRequestKey({ ...pOnlyMuted, sub: { enabled: 'on', crossoverHz: 150 } }, reqAll, 80, 70),
+    buildMainRequestKey(pOnlyMuted, reqAll, 80, 70),
+  )
+  // メインと鳴るフィルを一緒に足すときだけ含める(分布・座席の両方)
+  const pWithFill: MainHeatmapProjectLike = { ...pNoFill, venue: { ...pNoFill.venue, fills: [fillA] } }
+  const kOff = buildMainRequestKey(pWithFill, reqAll, 80, 70)
+  const sOff = buildMainSeatRequestKey(pWithFill, reqAll, 80, 70)
+  const pSubOn80 = { ...pWithFill, sub: { enabled: 'on', crossoverHz: 80 } }
+  const pSubOn150 = { ...pWithFill, sub: { enabled: 'on', crossoverHz: 150 } }
+  const pSubOnNoSubs = { ...pSubOn80, venue: { ...pSubOn80.venue, subs: [] } }
+  assert.notEqual(buildMainRequestKey(pSubOn80, reqAll, 80, 70), kOff)
+  assert.notEqual(buildMainSeatRequestKey(pSubOn80, reqAll, 80, 70), sOff)
+  assert.notEqual(buildMainRequestKey(pSubOn150, reqAll, 80, 70), buildMainRequestKey(pSubOn80, reqAll, 80, 70))
+  assert.notEqual(buildMainSeatRequestKey(pSubOn150, reqAll, 80, 70), buildMainSeatRequestKey(pSubOn80, reqAll, 80, 70))
+  assert.notEqual(buildMainRequestKey(pSubOnNoSubs, reqAll, 80, 70), buildMainRequestKey(pSubOn80, reqAll, 80, 70))
+  assert.notEqual(buildMainSeatRequestKey(pSubOnNoSubs, reqAll, 80, 70), buildMainSeatRequestKey(pSubOn80, reqAll, 80, 70))
+  // クロスオーバーはサブ無効時には効かない
+  assert.equal(
+    buildMainRequestKey({ ...pWithFill, sub: { enabled: 'off', crossoverHz: 150 } }, reqAll, 80, 70),
+    kOff,
+  )
+  // メインだけ / 補助だけのときはサブ状態を含めない
+  const reqMain: render.MainHeatmapRequest = { ...reqAll, target: 'main' }
+  const reqFill: render.MainHeatmapRequest = { ...reqAll, target: 'fill' }
+  assert.equal(buildMainRequestKey(pSubOn150, reqMain, 80, 70), buildMainRequestKey(pWithFill, reqMain, 80, 70))
+  assert.equal(buildMainRequestKey(pSubOn150, reqFill, 80, 70), buildMainRequestKey(pWithFill, reqFill, 80, 70))
 })
 
 test('main heatmap request key includes only relevant fills and mute/solo fields', () => {

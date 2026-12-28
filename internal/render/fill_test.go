@@ -253,10 +253,32 @@ func TestFillDelaySuggestionMatchesRenderedArrival(t *testing.T) {
 	}
 }
 
+// steadyTonePower は先頭 skip サンプル(過渡・伝搬遅延)を除いた区間の周波数 f(Hz)のパワーを返す。
+// 既存の tonePower(sub_test.go)は 48000 サンプル以上の曲長を前提とするため、短いバッファのテストではこちらを使う。
+func steadyTonePower(t *testing.T, x []float32, f float64, skip int) float64 {
+	t.Helper()
+	if len(x) <= skip+256 {
+		t.Fatalf("steadyTonePower: signal too short (len=%d, skip=%d)", len(x), skip)
+	}
+	var re, im float64
+	n := float64(len(x) - skip)
+	for i := skip; i < len(x); i++ {
+		w := 0.5 - 0.5*math.Cos(2*math.Pi*float64(i-skip)/n)
+		ph := 2 * math.Pi * f * float64(i) / sampleRate
+		re += float64(x[i]) * w * math.Cos(ph)
+		im -= float64(x[i]) * w * math.Sin(ph)
+	}
+	p := re*re + im*im
+	if p == 0 || math.IsNaN(p) || math.IsInf(p, 0) {
+		t.Fatalf("steadyTonePower: invalid power %v at %.1f Hz (len=%d)", p, f, len(x))
+	}
+	return p
+}
+
 // サブを有効のままミュートしても、メインのクロスオーバーは外れない(音色が変わらない)。
 // また、残響の励起からミュートされた系統が除かれ、フィルは残響を励起しない。
 func TestSubMuteKeepsCrossoverAndReverbExcitation(t *testing.T) {
-	in := [][]float32{make([]float32, 8192), make([]float32, 8192)}
+	in := [][]float32{make([]float32, 24000), make([]float32, 24000)}
 	for i := range in[0] {
 		low := float32(math.Sin(2 * math.Pi * 50 * float64(i) / sampleRate))
 		high := float32(math.Sin(2 * math.Pi * 2000 * float64(i) / sampleRate))
@@ -279,23 +301,23 @@ func TestSubMuteKeepsCrossoverAndReverbExcitation(t *testing.T) {
 	radMainMuted := newRadiatedProcWithMutes(true, false, true, pSubOn.Sub).Process(in)
 
 	// サブミュート時は 50 Hz が減り、2 kHz はフルと同じ
-	p50Muted, p50Full := tonePower(radSubMuted, 50), tonePower(radFull, 50)
-	if 10*math.Log10(p50Muted/p50Full) > -15 {
-		t.Errorf("sub mute did not remove low band from reverb excitation: %.1f dB", 10*math.Log10(p50Muted/p50Full))
+	p50Muted, p50Full := steadyTonePower(t, radSubMuted, 50, 4096), steadyTonePower(t, radFull, 50, 4096)
+	if db := 10 * math.Log10(p50Muted/p50Full); math.IsNaN(db) || db > -15 {
+		t.Errorf("sub mute did not remove low band from reverb excitation: %.1f dB", db)
 	}
-	p2kMuted, p2kFull := tonePower(radSubMuted, 2000), tonePower(radFull, 2000)
-	if math.Abs(10*math.Log10(p2kMuted/p2kFull)) > 0.1 {
-		t.Errorf("sub mute altered high band: %.2f dB", 10*math.Log10(p2kMuted/p2kFull))
+	p2kMuted, p2kFull := steadyTonePower(t, radSubMuted, 2000, 4096), steadyTonePower(t, radFull, 2000, 4096)
+	if db := 10 * math.Log10(p2kMuted/p2kFull); math.IsNaN(db) || math.Abs(db) > 0.1 {
+		t.Errorf("sub mute altered high band: %.2f dB", db)
 	}
 
 	// メインミュート時は 2 kHz が減り、50 Hz は残る
-	p2kMainMuted := tonePower(radMainMuted, 2000)
-	p50MainMuted := tonePower(radMainMuted, 50)
-	if 10*math.Log10(p2kMainMuted/p2kFull) > -15 {
-		t.Errorf("main mute did not remove high band from reverb excitation: %.1f dB", 10*math.Log10(p2kMainMuted/p2kFull))
+	p2kMainMuted := steadyTonePower(t, radMainMuted, 2000, 4096)
+	p50MainMuted := steadyTonePower(t, radMainMuted, 50, 4096)
+	if db := 10 * math.Log10(p2kMainMuted/p2kFull); math.IsNaN(db) || db > -15 {
+		t.Errorf("main mute did not remove high band from reverb excitation: %.1f dB", db)
 	}
-	if math.Abs(10*math.Log10(p50MainMuted/p50Full)) > 0.5 {
-		t.Errorf("main mute altered sub low band: %.2f dB", 10*math.Log10(p50MainMuted/p50Full))
+	if db := 10 * math.Log10(p50MainMuted/p50Full); math.IsNaN(db) || math.Abs(db) > 0.5 {
+		t.Errorf("main mute altered sub low band: %.2f dB", db)
 	}
 
 	// directProc でも SubMuted と SoloMain はビット一致(メインのクロスオーバーは同じ)
@@ -308,8 +330,8 @@ func TestSubMuteKeepsCrossoverAndReverbExcitation(t *testing.T) {
 	pSubOff := pSubOn.Clone()
 	pSubOff.Sub.Enabled = "off"
 	dOff := runDirectTest(t, pSubOff, in, len(in[0]))
-	if 10*math.Log10(tonePower(d1[0], 50)/tonePower(dOff[0], 50)) > -15 {
-		t.Errorf("sub mute should keep main high-pass crossover active")
+	if db := 10 * math.Log10(steadyTonePower(t, d1[0], 50, 8192)/steadyTonePower(t, dOff[0], 50, 8192)); math.IsNaN(db) || db > -15 {
+		t.Errorf("sub mute should keep main high-pass crossover active (got %.2f dB)", db)
 	}
 
 	// フィルのみ(Solo="fill")では後期残響の励起は無音
@@ -369,6 +391,117 @@ func TestFirstArrivalWithFillsAndMutes(t *testing.T) {
 	}
 }
 
+// フィル1台の初期反射について、到達時刻(delayMs)・音量(gainDb)・低域カット(LR4)・左右(IRの向き)を確かめる。
+func TestFillEarlyArrivalGainLowCutLR(t *testing.T) {
+	p := baseProject()
+	p.Sources = []project.Source{{ID: "dummy", Path: "dummy.wav", Role: project.RoleMix}}
+	p.Venue.Preset = "hall"
+	hall, _ := venue.Get("hall")
+	p.Venue.Speakers = hall.Speakers
+	p.Venue.Subs = hall.Subs
+	p.Reverb = hall.Reverb
+	p.Reverb.EarlyMix = 1.0
+	p.Reverb.Mix = 0
+	p.Sub.Enabled = "off"
+	p.Spatial.AirAbsorption = 0
+	p.Spatial.AirCompensation = 0
+	p.Listener = project.Listener{X: 0, Y: 8, Z: 1.2, YawDeg: 0}
+	p.Venue.Solo = project.SoloFill
+	p.Venue.Fills = []project.Fill{{
+		ID: "FF1", Kind: project.FillKindFront,
+		X: -5, Y: 2, Z: 1.4,
+		Input: project.FillInputMono, GainDb: 0, DelayMs: 0,
+		LowCutHz: 20, HorizDeg: 100, VertDeg: 60,
+	}}
+
+	runEarly := func(q project.Project, in [][]float32, total int) ([][]float32, *prepared) {
+		t.Helper()
+		pp, err := prepare(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := earlyCompute(context.Background(), pp, in, total)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, pp
+	}
+
+	const n = 24000
+	imp := impulseStereo(n, 200, 1, 1)
+
+	// 1. 到達時刻: delayMs=25 のピークが delayMs=0 から正確に fillDelaySamples(25, sr) サンプル遅れる
+	out0, pp0 := runEarly(p, imp, n)
+	pDelay := p.Clone()
+	pDelay.Venue.Fills[0].DelayMs = 25
+	outD, _ := runEarly(pDelay, imp, n)
+	i0, _ := peakSample(out0[0])
+	i1, _ := peakSample(outD[0])
+	wantDiff := fillDelaySamples(25, sampleRate)
+	if got := i1 - i0; got != wantDiff {
+		t.Errorf("early fill delay diff = %d, want %d (i0=%d i1=%d)", got, wantDiff, i0, i1)
+	}
+
+	// 2. 音量: gainDb=-6 dB で RMS 比が DbToLin(-6) に一致
+	pGain := p.Clone()
+	pGain.Venue.Fills[0].GainDb = -6
+	outG, _ := runEarly(pGain, imp, n)
+	if ratio := rms(outG[0]) / rms(out0[0]); math.Abs(ratio-dsp.DbToLin(-6)) > 1e-4 {
+		t.Errorf("early fill -6dB ratio = %.5f, want %.5f", ratio, dsp.DbToLin(-6))
+	}
+
+	// 3. 低域カット: 100 Hz 正弦波で lowCutHz=300 が lowCutHz=20 より 20 dB 以上小さい
+	sine := [][]float32{make([]float32, 16384), make([]float32, 16384)}
+	for i := range sine[0] {
+		v := float32(math.Sin(2 * math.Pi * 100 * float64(i) / sampleRate))
+		sine[0][i], sine[1][i] = v, v
+	}
+	pCut := p.Clone()
+	pCut.Venue.Fills[0].LowCutHz = 300
+	outLowPass, _ := runEarly(p, sine, len(sine[0]))
+	outLowCut, _ := runEarly(pCut, sine, len(sine[0]))
+	dbDrop := 10 * math.Log10(steadyTonePower(t, outLowCut[0], 100, 4096)/steadyTonePower(t, outLowPass[0], 100, 4096))
+	if math.IsNaN(dbDrop) || dbDrop > -20 {
+		t.Errorf("early fill lowCutHz=300 at 100Hz only dropped %.2f dB (want < -20 dB)", dbDrop)
+	}
+
+	// 4. 左右: fillPrep(LR4 20Hz)を通した信号と BuildSpeakerEarlyIR(ir[0], ir[1]) の畳み込みと一致し、左右入れ替えと明確に異なる
+	ir := venue.BuildSpeakerEarlyIR(pp0.pr, pp0.p.Reverb, pp0.p.Listener, fillAsSpeaker(p.Venue.Fills[0]), pp0.set, sampleRate, earlyFillOptsFor(pp0, p.Venue.Fills[0]))
+	fpRef := newFillPrep(p.Venue.Fills[0])
+	inRef := fpRef.process(imp)
+	refL, err := dsp.Convolve(context.Background(), inRef, ir[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	refR, err := dsp.Convolve(context.Background(), inRef, ir[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	corr := func(a, b []float32) float64 {
+		m := min(len(a), len(b))
+		var xy, xx, yy float64
+		for i := 0; i < m; i++ {
+			xy += float64(a[i]) * float64(b[i])
+			xx += float64(a[i]) * float64(a[i])
+			yy += float64(b[i]) * float64(b[i])
+		}
+		if xx == 0 || yy == 0 {
+			return 0
+		}
+		return xy / math.Sqrt(xx*yy)
+	}
+	sameL := corr(out0[0], refL)
+	sameR := corr(out0[1], refR)
+	swapL := corr(out0[0], refR)
+	swapR := corr(out0[1], refL)
+	if sameL < 0.99999 || sameR < 0.99999 {
+		t.Errorf("early fill L/R mismatch vs BuildSpeakerEarlyIR: corrL=%.6f corrR=%.6f", sameL, sameR)
+	}
+	if swapL > 0.95 || swapR > 0.95 {
+		t.Errorf("early fill L/R not sufficiently distinct (swapL=%.6f swapR=%.6f)", swapL, swapR)
+	}
+}
+
 // フィルあり(200 ms 遅延含む)でチャンク不変性と窓プレビューの一致を確かめる。
 func TestFillChunkInvarianceAndPreviewWindow(t *testing.T) {
 	dir := t.TempDir()
@@ -422,7 +555,7 @@ func TestFillChunkInvarianceAndPreviewWindow(t *testing.T) {
 		}
 		resid := 1 - xy*xy/(xx*yy)
 		gainDb := 20 * math.Log10(math.Abs(xy/xx))
-		if resid > 5e-3 {
+		if resid > 1e-9 {
 			t.Errorf("start %v: window differs from full (residual %.1e)", start, resid)
 		}
 		if math.Abs(gainDb) > 2 {

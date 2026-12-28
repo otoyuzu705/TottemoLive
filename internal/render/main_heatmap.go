@@ -304,6 +304,16 @@ func prepareMainHeatmapBaseWithPreset(p project.Project, pr venue.Preset, req Ma
 		}
 	}
 
+	// サブ有効時(サブミュート時も同じ)、メインとフィルを一緒に足す経路では再生と同様にメインへ LR4 高域通過を掛ける。
+	// allSpk(0 dB 基準)およびフィルを含まない経路は変更しない(従来とビット一致)。
+	if hasFillInSel && subsActive(p) {
+		for i := range sel {
+			if !sel[i].isFill {
+				sel[i].hp = dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz)
+			}
+		}
+	}
+
 	// 1/3 オクターブ帯域 [f*2^(-1/6), f*2^(+1/6)]。
 	fLo := req.Hz / thirdOctHalfRatio
 	fHi := req.Hz * thirdOctHalfRatio
@@ -402,6 +412,17 @@ func prepareMainHeatmapWithPreset(p project.Project, pr venue.Preset, req MainHe
 				}
 			}
 			sp.dirIdx = idx
+			resp := make([]complex128, len(ctx.bandFreqs))
+			for q, fq := range ctx.bandFreqs {
+				resp[q] = sp.hp.FreqResp(sampleRate, fq)
+			}
+			sp.hpResp = resp
+		}
+		for i := range ctx.sel {
+			sp := &ctx.sel[i]
+			if sp.isFill || sp.hp == nil {
+				continue
+			}
 			resp := make([]complex128, len(ctx.bandFreqs))
 			for q, fq := range ctx.bandFreqs {
 				resp[q] = sp.hp.FreqResp(sampleRate, fq)
@@ -655,7 +676,8 @@ func (ctx *mainHeatmapContext) evalPointPowers(x, y, z float64, b *mainHeatmapWo
 				p = 0
 			}
 			sumSq += p
-			b.taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			b.taus[i] = float64(dSamp) * invSR
 		}
 		cross := 0.0
 		if useResp {
@@ -697,21 +719,38 @@ func (ctx *mainHeatmapContext) evalPointPowers(x, y, z float64, b *mainHeatmapWo
 			if nQ > 0 {
 				p /= float64(nQ)
 			}
-			b.taus[i] = float64(spatial.DelaySamples(dist, sampleRate)+sp.extraDelaySamp) * invSR
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, sp.dir))
+			b.taus[i] = float64(dSamp+sp.extraDelaySamp) * invSR
 		} else {
 			var dst []float64
-			if useResp {
+			if sp.hp != nil || useResp {
 				dst = b.dstReal
 			}
 			fp := ctx.model.FilterBandResp(dist, ctx.rolloff, ctx.airScale, sp.comp, hDeg, vDeg, b.ws, dst)
-			if useResp {
-				cr := b.cResps[i]
-				for q, v := range dst {
-					cr[q] = complex(v*gd, 0)
+			if sp.hp != nil {
+				nQ := len(b.dstReal)
+				for q := 0; q < nQ; q++ {
+					cv := complex(b.dstReal[q]*gd, 0) * sp.hpResp[q]
+					if useResp {
+						b.cResps[i][q] = cv
+					}
+					re, im := real(cv), imag(cv)
+					p += re*re + im*im
 				}
+				if nQ > 0 {
+					p /= float64(nQ)
+				}
+			} else {
+				if useResp {
+					cr := b.cResps[i]
+					for q, v := range dst {
+						cr[q] = complex(v*gd, 0)
+					}
+				}
+				p = gd * gd * fp
 			}
-			p = gd * gd * fp
-			b.taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			b.taus[i] = float64(dSamp) * invSR
 		}
 		if p < 0 || math.IsNaN(p) || math.IsInf(p, 0) {
 			p = 0
@@ -876,11 +915,11 @@ func MainSeatLevelFor(p project.Project, req MainHeatmapRequest) (MainSeatLevel,
 	for i := 0; i < nSel; i++ {
 		sp := &ctx.sel[i]
 		var dst []float64
-		if sp.isFill || ctx.hasCorrPair {
+		if sp.isFill || sp.hp != nil || ctx.hasCorrPair {
 			dst = dstReal
 		}
 		pSpk, dist := ctx.firBandSpectrum(p.Listener.X, p.Listener.Y, ctx.lz, sp, fft, buf, kLo, kHi, dst)
-		if sp.isFill {
+		if sp.isFill || sp.hp != nil {
 			p := 0.0
 			for q := 0; q < nBand; q++ {
 				cv := complex(dstReal[q], 0) * sp.hp.FreqResp(sampleRate, f0+float64(q)*df)
@@ -891,7 +930,12 @@ func MainSeatLevelFor(p project.Project, req MainHeatmapRequest) (MainSeatLevel,
 				p += re*re + im*im
 			}
 			pSpk = p / float64(nBand)
-			taus[i] = float64(spatial.DelaySamples(dist, sampleRate)+sp.extraDelaySamp) * invSR
+			dir := ctx.dir
+			if sp.isFill {
+				dir = sp.dir
+			}
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, dir))
+			taus[i] = float64(dSamp+sp.extraDelaySamp) * invSR
 		} else {
 			if ctx.hasCorrPair {
 				cr := cResps[i]
@@ -899,7 +943,8 @@ func MainSeatLevelFor(p project.Project, req MainHeatmapRequest) (MainSeatLevel,
 					cr[q] = complex(dstReal[q], 0)
 				}
 			}
-			taus[i] = float64(spatial.DelaySamples(dist, sampleRate)) * invSR
+			dSamp := max(spatial.DelaySamples(dist, sampleRate), spatial.DirectFilterGroupDelay(dist, ctx.airScale, ctx.dir))
+			taus[i] = float64(dSamp) * invSR
 		}
 		if pSpk < 0 || math.IsNaN(pSpk) || math.IsInf(pSpk, 0) {
 			pSpk = 0

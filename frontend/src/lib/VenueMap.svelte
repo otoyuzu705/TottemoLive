@@ -9,7 +9,7 @@
     resolveSuggestViewAction,
     type Point2D,
   } from './suggestHandoff'
-  import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ } from './sideView'
+  import { groupSideSpeakers, stepSideListener, stepSideSpeakerZ, venueMaxZ } from './sideView'
   import {
     computeLineArrayGeometry,
     computeSideInsetLayout,
@@ -66,17 +66,18 @@
     computeMainDisplayValues,
     computeMainSeatDisplayDb,
     formatMainTargetValue,
+    getMainDiffDisabledReason,
+    isSameMainTargetSelection,
     isSingleTargetSelection,
     mainFringeResolutionNote,
     mainHeatmapCanvasSize,
     mainHeatmapColor,
     mainHeatmapGridSize,
     mainInterferenceNote,
-    mainTargetToRequestFields,
     parseHeatmapMode,
     parseMainTargetValue,
+    resolveMainTargetRequestFields,
     sampleMainHeatmapDb,
-    sanitizeMainMetric,
     sanitizeMainMetricForTarget,
     sanitizeMainTarget,
     shouldDiscardBaseline,
@@ -379,19 +380,22 @@
   let baselineNotice = $state('')
 
   const muteSoloActive = $derived(isSystemMuteOrSoloActive(app.proj?.venue))
-  const mainReqFields = $derived(mainTargetToRequestFields(mainTarget))
   const mainInterfDisabled = $derived(isSingleTargetSelection(mainTarget))
 
   const activeSuggestion = $derived(
     app.arraySuggestion && !app.arraySuggestion.res.unavailable ? app.arraySuggestion : null,
   )
   const displayProj = $derived(activeSuggestion ? activeSuggestion.res.project : app.proj)
+  const mainReqFields = $derived(
+    resolveMainTargetRequestFields(mainTarget, displayProj?.venue.speakers ?? [], displayProj?.venue.fills) ?? {
+      target: '',
+      speakerIndex: -1,
+    },
+  )
   const mainTargetOptions = $derived(
     buildMainTargetOptions(displayProj?.venue.speakers ?? [], displayProj?.venue.fills),
   )
-  const mainTargetValue = $derived(
-    formatMainTargetValue(mainTarget, (displayProj?.venue.fills?.length ?? 0) > 0),
-  )
+  const mainTargetValue = $derived(formatMainTargetValue(mainTarget))
   const activeMainBaseline = $derived<{ meta: MainHeatmapBaselineMeta; proj: project.Project } | null>(
     activeSuggestion
       ? {
@@ -403,6 +407,14 @@
           proj: activeSuggestion.baseProj,
         }
       : mainBaseline,
+  )
+  const mainDiffDisabledReason = $derived(
+    getMainDiffDisabledReason(mainTarget, activeMainBaseline?.proj.venue),
+  )
+  const mainBaselineReqFields = $derived(
+    activeMainBaseline
+      ? resolveMainTargetRequestFields(mainTarget, activeMainBaseline.proj.venue.speakers, activeMainBaseline.proj.venue.fills)
+      : null,
   )
 
   function switchHeatmapModeTemp(next: HeatmapMode) {
@@ -472,7 +484,8 @@
         mainBaseline = prev.baseline
         mainBaselineRaw = prev.baselineRaw
         mainSeatBaselineRaw = prev.seatBaselineRaw
-        mainMetric = sanitizeMainMetricForTarget(prev.metric, mainTarget, prev.baseline !== null)
+        const prevDiffDisabled = Boolean(getMainDiffDisabledReason(mainTarget, prev.baseline?.proj.venue))
+        mainMetric = sanitizeMainMetricForTarget(prev.metric, mainTarget, prev.baseline !== null, prevDiffDisabled)
         if (heatmapMode !== prev.mode) {
           switchHeatmapModeTemp(prev.mode)
         }
@@ -519,23 +532,22 @@
     }
   })
 
-  // スピーカー・フィル数変化(比較元あり含む)に対象を合わせる
+  // 現在のスピーカー・フィル一覧(ID)に対象を合わせる。比較元に無い台も選択は保ち、「比較元との差」だけ無効にする。
   $effect(() => {
-    const curCount = displayProj?.venue.speakers.length ?? 0
-    const curFillCount = displayProj?.venue.fills?.length ?? 0
-    const baseCount = activeMainBaseline?.meta.speakerCount
-    const baseFillCount = activeMainBaseline?.meta.fillCount
+    const curSpeakers = displayProj?.venue.speakers ?? []
+    const curFills = displayProj?.venue.fills
     const curTarget = untrack(() => mainTarget)
-    const nextTarget = sanitizeMainTarget(curTarget, curCount, curFillCount, baseCount, baseFillCount)
-    if (
-      nextTarget.kind !== curTarget.kind ||
-      ((nextTarget.kind === 'speaker' || nextTarget.kind === 'fillSingle') &&
-        (curTarget.kind === 'speaker' || curTarget.kind === 'fillSingle') &&
-        nextTarget.index !== curTarget.index)
-    ) {
+    const nextTarget = sanitizeMainTarget(curTarget, curSpeakers, curFills)
+    if (!isSameMainTargetSelection(nextTarget, curTarget)) {
       mainTarget = nextTarget
     }
-    const nextMetric = sanitizeMainMetricForTarget(untrack(() => mainMetric), nextTarget, activeMainBaseline !== null)
+    const diffDisabled = Boolean(getMainDiffDisabledReason(nextTarget, activeMainBaseline?.proj.venue))
+    const nextMetric = sanitizeMainMetricForTarget(
+      untrack(() => mainMetric),
+      nextTarget,
+      activeMainBaseline !== null,
+      diffDisabled,
+    )
     if (nextMetric !== untrack(() => mainMetric)) {
       mainMetric = nextMetric
     }
@@ -566,24 +578,25 @@
     if (mainMetric === 'diff') mainMetric = 'level'
   }
 
-  function setMainTargetValue(val: string) {
+  function setMainTargetValue(val: string): string {
     const parsed = parseMainTargetValue(val)
-    const curCount = displayProj?.venue.speakers.length ?? 0
-    const curFillCount = displayProj?.venue.fills?.length ?? 0
-    const nextTarget = sanitizeMainTarget(
-      parsed,
-      curCount,
-      curFillCount,
-      activeMainBaseline?.meta.speakerCount,
-      activeMainBaseline?.meta.fillCount,
-    )
+    const nextTarget = sanitizeMainTarget(parsed, displayProj?.venue.speakers ?? [], displayProj?.venue.fills)
     mainTarget = nextTarget
-    const nextMetric = sanitizeMainMetricForTarget(mainMetric, nextTarget, activeMainBaseline !== null)
+    const diffDisabled = Boolean(getMainDiffDisabledReason(nextTarget, activeMainBaseline?.proj.venue))
+    const nextMetric = sanitizeMainMetricForTarget(mainMetric, nextTarget, activeMainBaseline !== null, diffDisabled)
     if (nextMetric !== mainMetric) mainMetric = nextMetric
+    return formatMainTargetValue(nextTarget)
   }
 
-  function setMainMetric(metric: MainMetric) {
-    mainMetric = sanitizeMainMetricForTarget(metric, mainTarget, activeMainBaseline !== null)
+  function setMainMetric(metric: MainMetric): MainMetric {
+    const next = sanitizeMainMetricForTarget(
+      metric,
+      mainTarget,
+      activeMainBaseline !== null,
+      Boolean(mainDiffDisabledReason),
+    )
+    mainMetric = next
+    return next
   }
 
   const mainGrid = $derived(
@@ -598,13 +611,39 @@
     fillIndex: mainReqFields.fillIndex,
     signal: mainSignal,
   })
+  const mainBaselineReq = $derived<render.MainHeatmapRequest>(
+    mainBaselineReqFields
+      ? {
+          hz: mainHz,
+          cols: mainGrid.cols,
+          rows: mainGrid.rows,
+          speakerIndex: mainBaselineReqFields.speakerIndex,
+          target: mainBaselineReqFields.target || undefined,
+          fillIndex: mainBaselineReqFields.fillIndex,
+          signal: mainSignal,
+        }
+      : {
+          // 比較元に対象の単体スピーカー/フィルが無い場合は、メイン基準点 RefDb だけを取得する
+          hz: mainHz,
+          cols: mainGrid.cols,
+          rows: mainGrid.rows,
+          speakerIndex: -1,
+          target: 'main',
+          signal: mainSignal,
+        },
+  )
   const mainReqKey = $derived.by(() => {
     if (!mainOn || !displayProj || !preset) return ''
     return buildMainRequestKey(displayProj, mainReq, preset.widthM, preset.depthM)
   })
   const mainBaselineReqKey = $derived.by(() => {
     if (!mainOn || !activeMainBaseline || !displayProj || !preset) return ''
-    return buildMainRequestKey(withListenerZ(activeMainBaseline.proj, displayProj.listener.z), mainReq, preset.widthM, preset.depthM)
+    return buildMainRequestKey(
+      withListenerZ(activeMainBaseline.proj, displayProj.listener.z),
+      mainBaselineReq,
+      preset.widthM,
+      preset.depthM,
+    )
   })
   const mainDisplayKey = $derived(buildMainDisplayKey(mainReqKey, mainBaselineReqKey, mainMetric))
   const mainSeatReqKey = $derived.by(() => {
@@ -613,7 +652,12 @@
   })
   const mainSeatBaselineReqKey = $derived.by(() => {
     if (!mainOn || !activeMainBaseline || !displayProj || !preset) return ''
-    return buildMainSeatRequestKey(withListenerPos(activeMainBaseline.proj, displayProj.listener), mainReq, preset.widthM, preset.depthM)
+    return buildMainSeatRequestKey(
+      withListenerPos(activeMainBaseline.proj, displayProj.listener),
+      mainBaselineReq,
+      preset.widthM,
+      preset.depthM,
+    )
   })
   const mainSeatCombinedKey = $derived(
     mainOn && mainSeatReqKey ? JSON.stringify([mainSeatReqKey, mainSeatBaselineReqKey]) : '',
@@ -642,6 +686,7 @@
     proj: project.Project
     baselineProj: project.Project | null
     req: render.MainHeatmapRequest
+    baselineReq: render.MainHeatmapRequest
     metric: MainMetric
     widthM: number
     depthM: number
@@ -690,7 +735,7 @@
       const [current, baseline] = await Promise.all([
         cachedCur ? Promise.resolve(cachedCur) : Go.MainHeatmap(args.proj, args.req),
         args.baselineProj
-          ? (cachedBase ? Promise.resolve(cachedBase) : Go.MainHeatmap(args.baselineProj, args.req))
+          ? (cachedBase ? Promise.resolve(cachedBase) : Go.MainHeatmap(args.baselineProj, args.baselineReq))
           : Promise.resolve(null),
       ])
       return { current, baseline }
@@ -752,6 +797,7 @@
     mainError = ''
     mainLoading = true
     const req = untrack(() => ({ ...mainReq }))
+    const baselineReq = untrack(() => ({ ...mainBaselineReq }))
     const snapProj = untrack(() => $state.snapshot(p) as project.Project)
     const snapBase = curBase ? untrack(() => $state.snapshot(curBase.proj) as project.Project) : null
     mainCtrl.schedule({
@@ -762,6 +808,7 @@
       proj: snapProj,
       baselineProj: snapBase ? withListenerZ(snapBase, snapProj.listener.z) : null,
       req,
+      baselineReq,
       metric,
       widthM: pr.widthM,
       depthM: pr.depthM,
@@ -774,6 +821,7 @@
     proj: project.Project
     baselineProj: project.Project | null
     req: render.MainHeatmapRequest
+    baselineReq: render.MainHeatmapRequest
   }
   type MainSeatReqResult = {
     current: render.MainSeatLevel
@@ -793,7 +841,7 @@
         args.baselineProj
           ? cachedBase
             ? Promise.resolve(cachedBase)
-            : Go.MainSeatLevel(args.baselineProj, args.req)
+            : Go.MainSeatLevel(args.baselineProj, args.baselineReq)
           : Promise.resolve(null),
       ])
       return { current, baseline }
@@ -847,6 +895,7 @@
     mainSeatError = ''
     mainSeatLoading = true
     const req = untrack(() => ({ ...mainReq, cols: 0, rows: 0 }))
+    const baselineReq = untrack(() => ({ ...mainBaselineReq, cols: 0, rows: 0 }))
     const snapProj = untrack(() => $state.snapshot(p) as project.Project)
     const snapBase = curBase ? untrack(() => $state.snapshot(curBase.proj) as project.Project) : null
     mainSeatCtrl.schedule({
@@ -855,6 +904,7 @@
       proj: snapProj,
       baselineProj: snapBase ? withListenerPos(snapBase, snapProj.listener) : null,
       req,
+      baselineReq,
     })
   })
 
@@ -950,7 +1000,7 @@
   let fillDragOffset = $state<SubDragOffset | null>(null)
   let fillDragCrowded = $state(false)
   let tip = $state('')
-  const sideCeil = $derived(displayProj && displayProj.reverb.ceilingHeightM > 0 ? displayProj.reverb.ceilingHeightM : 40)
+  const sideCeil = $derived(venueMaxZ(displayProj?.reverb.ceilingHeightM))
   const sideSpeakerGroups = $derived(displayProj ? groupSideSpeakers(displayProj.venue.speakers) : [])
   const sideFillGroups = $derived(displayProj?.venue.fills ? groupSideFills(displayProj.venue.fills) : [])
   const paDetailed = $derived(isLineArrayDetailed(displayProj?.spatial.paDirectivity))
@@ -1307,6 +1357,7 @@
       {mainTargetValue}
       onMainTargetChange={setMainTargetValue}
       {mainInterfDisabled}
+      {mainDiffDisabledReason}
       {mainHz}
       onMainHzChange={(hz) => (mainHz = hz)}
       {mainSignal}

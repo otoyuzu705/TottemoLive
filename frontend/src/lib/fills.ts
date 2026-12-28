@@ -70,6 +70,8 @@ export interface FillGainSuggestionLike {
   centerMainDb: number
   fillZeroDb: number
   fillMinusMainDb: number
+  currentFillMinusMainDb?: number
+  hasCurrentFillDb?: boolean
 }
 
 export function parseFillNumber(raw: string): number | null {
@@ -281,32 +283,51 @@ export function getFillDelayWarnings(
 }
 
 /**
- * 代表席でのフィルとメインの差(dB)を返し、6 dB を超えるときは注意文を返す。
+ * 代表席での現在の各フィル音量(個別ミュート除外)での合計とメインの差(dB)を返す。
+ * Go の FillGainSuggestion.currentFillMinusMainDb をそのまま使い、
+ * 6 dB を超えるときは注意文を返す。
  */
 export function computeFillMinusMainDb(
   sug: FillGainSuggestionLike | null | undefined,
-  fills: readonly Pick<FillLike, 'gainDb'>[] | undefined,
 ): number | null {
-  if (!sug || !Number.isFinite(sug.fillMinusMainDb)) return null
-  if (fills && fills.length > 0) {
-    const g0 = fills[0].gainDb
-    const uniform = fills.every((f) => Math.abs(f.gainDb - g0) < 1e-6)
-    if (uniform && Number.isFinite(sug.fillZeroDb) && Number.isFinite(sug.mainDb)) {
-      return sug.fillZeroDb + g0 - sug.mainDb
-    }
+  if (!sug) return null
+  if (sug.hasCurrentFillDb === false) return null
+  if (sug.currentFillMinusMainDb !== undefined && Number.isFinite(sug.currentFillMinusMainDb)) {
+    return sug.currentFillMinusMainDb
   }
-  return sug.fillMinusMainDb
+  return null
 }
 
 export function getFillLoudWarning(
   sug: FillGainSuggestionLike | null | undefined,
-  fills?: readonly Pick<FillLike, 'gainDb'>[],
 ): string {
-  const diff = computeFillMinusMainDb(sug, fills)
+  const diff = computeFillMinusMainDb(sug)
   if (diff !== null && diff > FILL_LOUD_WARN_DB) {
     return FILL_LOUD_WARN_TEXT
   }
   return ''
+}
+
+/**
+ * 会場とメインスピーカー配置を表すキー。
+ * AddDefaultFrontFills などの非同期応答を待つ間に会場・メイン配置が変わったら結果を捨てるために使う。
+ */
+export function fillLayoutKey(
+  p:
+    | {
+        venue: {
+          preset: string
+          speakers: readonly { x: number; y: number; z: number; aimYawDeg?: number; aimTiltDeg?: number }[]
+        }
+      }
+    | null
+    | undefined,
+): string {
+  if (!p) return ''
+  return JSON.stringify([
+    p.venue.preset,
+    p.venue.speakers.map((s) => [s.x, s.y, s.z, s.aimYawDeg ?? 0, s.aimTiltDeg ?? 0]),
+  ])
 }
 
 export interface FillSuggestKeyProject {
@@ -331,7 +352,9 @@ export interface FillSuggestKeyProject {
 }
 
 /**
- * 遅延・音量提案の再計算キー。リスナー位置・ミュート・Solo・各フィルの gainDb/delayMs は影響しない。
+ * 遅延・音量提案(および現在の各フィル音量での代表席レベル差)の再計算キー。
+ * リスナー位置・メイン/サブのミュート・Solo・各フィルの delayMs は影響しない。
+ * 各フィルの gainDb と muted は currentFillMinusMainDb に影響するため含める。
  */
 export function buildFillSuggestKey(p: FillSuggestKeyProject | null | undefined): string {
   const fills = p?.venue.fills ?? []
@@ -358,9 +381,11 @@ export function buildFillSuggestKey(p: FillSuggestKeyProject | null | undefined)
       f.aimYawDeg ?? 0,
       f.aimTiltDeg ?? 0,
       sanitizeFillInput(f.input),
+      f.gainDb,
       f.lowCutHz,
       f.horizDeg,
       f.vertDeg,
+      Boolean(f.muted),
     ]),
   ])
 }

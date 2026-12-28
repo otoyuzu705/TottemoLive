@@ -23,6 +23,7 @@
     areAllFillsMuted,
     buildFillSuggestKey,
     computeFillMinusMainDb,
+    fillLayoutKey,
     getFillDelayWarnings,
     getFillLoudWarning,
     parseAndClampFillField,
@@ -30,6 +31,7 @@
     sanitizeVenueSolo,
     type FillNumericField,
   } from './fills'
+  import { venueMaxZ } from './sideView'
 
   const preset = $derived(app.venues.find((v) => v.id === app.proj?.venue.preset))
   const effectiveRT60Sec = $derived.by(() => {
@@ -116,7 +118,7 @@
   const subEnabled = $derived(app.proj?.sub.enabled === 'on')
   const allFillsMuted = $derived(areAllFillsMuted(app.proj?.venue))
   const solo = $derived(sanitizeVenueSolo(app.proj?.venue.solo))
-  const fillMaxZ = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? Math.max(app.proj.reverb.ceilingHeightM, 40) : 40)
+  const fillMaxZ = $derived(venueMaxZ(app.proj?.reverb.ceilingHeightM))
 
   let openFillIds = $state<Record<string, boolean>>({})
   let fillDelaySugs = $state<Record<string, venue.FillDelaySuggestion | null>>({})
@@ -178,8 +180,8 @@
     }
   }
 
-  const fillMinusMainDb = $derived(computeFillMinusMainDb(fillGainSug, fills))
-  const fillLoudWarning = $derived(getFillLoudWarning(fillGainSug, fills))
+  const fillMinusMainDb = $derived(computeFillMinusMainDb(fillGainSug))
+  const fillLoudWarning = $derived(getFillLoudWarning(fillGainSug))
 
   function toggleFillOpen(id: string) {
     openFillIds = { ...openFillIds, [id]: !openFillIds[id] }
@@ -223,6 +225,8 @@
     if (app.proj.venue.speakers.length === 0) return
     const snap = $state.snapshot(app.proj) as project.Project
     const resetSeq = app.layoutResetSeq
+    const layoutKey = fillLayoutKey(snap)
+    const expectedSuggestKey = buildFillSuggestKey(snap)
     fillApplying = true
     fillSuggestError = ''
     try {
@@ -230,7 +234,14 @@
         Go.SuggestFillGain(snap),
         Promise.all(snap.venue.fills!.map((f, i) => Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const))),
       ])
-      if (!app.proj?.venue.fills || app.layoutResetSeq !== resetSeq) return
+      if (
+        !app.proj?.venue.fills ||
+        app.layoutResetSeq !== resetSeq ||
+        fillLayoutKey(app.proj) !== layoutKey ||
+        buildFillSuggestKey(app.proj) !== expectedSuggestKey
+      ) {
+        return
+      }
       const delayById = new Map(delayList)
       const nextDelays: Record<string, venue.FillDelaySuggestion | null> = {}
       for (const f of app.proj.venue.fills) {
@@ -242,7 +253,6 @@
         f.gainDb = Number(gainRes.gainDb.toFixed(1))
       }
       fillDelaySugs = nextDelays
-      fillGainSug = gainRes
     } catch (e) {
       fillSuggestError = e instanceof Error ? e.message : String(e)
     } finally {

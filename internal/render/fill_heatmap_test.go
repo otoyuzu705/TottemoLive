@@ -278,6 +278,236 @@ func TestMainHeatmapAndSeatWithFillsMatchPlayback(t *testing.T) {
 		maxMapUnc, worstMapUnc, maxMapIdSh, worstMapIdSh, maxSeatUnc, worstSeatUnc, maxSeatIdSh, worstSeatIdSh, maxSeatVsMap, maxMixErr, worstMix, deepCount)
 }
 
+// renderDirectProcImpulsePowersWithSub はサブ有効時のメイン側 LR4 高域通過込みで
+// directProc の応答(サブ本体は SubMuted=true で鳴らさない)から 1/3 オクターブ帯域平均パワーを返す。
+func renderDirectProcImpulsePowersWithSub(t *testing.T, p project.Project, pr venue.Preset, x, y, hz float64, fft *fourier.FFT, buf []float64) (uncPow, idPow float64) {
+	t.Helper()
+	pp := p.Clone()
+	pp.Normalize()
+	pp.Venue.SubMuted = true
+	pp.Venue.MainMuted = false
+	pp.Venue.Solo = project.SoloNone
+	pp.Listener.X = x
+	pp.Listener.Y = y
+	pp.Listener.YawDeg = 0
+	prep := &prepared{
+		p:   pp,
+		pr:  pr,
+		set: unitHRIRSet{},
+	}
+
+	run := func(l, r float32) []float32 {
+		const pad = 4096
+		inL := make([]float32, pad)
+		inR := make([]float32, pad)
+		inL[0], inR[0] = l, r
+		d := newDirectProc(prep)
+		d.Push([][]float32{inL, inR})
+		d.Flush()
+		out := d.out.collect(d.out.produced)
+		return out[0]
+	}
+	respL := run(1, 0)
+	respR := run(0, 1)
+	pL := bandAvgPowerFromIR(respL, sampleRate, hz, fft, buf)
+	pR := bandAvgPowerFromIR(respR, sampleRate, hz, fft, buf)
+	uncPow = pL + pR
+
+	nId := max(len(respL), len(respR))
+	sumId := make([]float32, nId)
+	copy(sumId, respL)
+	for i, v := range respR {
+		sumId[i] += v
+	}
+	idPow = bandAvgPowerFromIR(sumId, sampleRate, hz, fft, buf)
+	return uncPow, idPow
+}
+
+// TestMainHeatmapWithFillsSubCrossoverMatchesPlayback はサブ on / サブミュート / クロスオーバー 150 Hz で
+// メイン+フィルの分布・座席レベルが再生(directProc のメイン LR4 高域通過込み)と一致すること、
+// 0 dB 基準・フィル無し・メインだけ・鳴るフィル0台が従来どおりビット一致すること、
+// さらにステージ端(近距離 FIR 群遅延クランプ)の席でも再生と一致することを確かめる。
+func TestMainHeatmapWithFillsSubCrossoverMatchesPlayback(t *testing.T) {
+	const cols, rows = 15, 15
+	const nFFT = 32768
+	fft := fourier.NewFFT(nFFT)
+	buf := make([]float64, nFFT)
+
+	arena, _ := venue.Get("arena")
+	base, err := venue.Apply(project.New(), "arena")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Venue.Fills = DefaultFrontFills(base, arena)
+	base.Sub.Enabled = "on"
+	base.Sub.CrossoverHz = 150
+
+	// 1. サブ on / サブミュートで MainHeatmapFor / MainSeatLevelFor と directProc が一致(左右別々 / 同じ音)
+	seats := [][2]int{
+		{7, 1}, {4, 3}, {7, 5}, {9, 9}, {10, 10}, {5, 12},
+	}
+	modes := []string{spatial.DirectivityOmni, spatial.DirectivityLineArrayDetailed}
+	bands := []float64{250, 500, 1000}
+	var maxMapUnc, maxMapId, maxSeatUnc, maxSeatId float64
+	var worstDesc string
+	for _, mode := range modes {
+		p := base.Clone()
+		p.Spatial.PaDirectivity = mode
+		pMuted := p.Clone()
+		pMuted.Venue.SubMuted = true
+		for _, hz := range bands {
+			hmUnc, err := MainHeatmapFor(p, MainHeatmapRequest{Hz: hz, Cols: cols, Rows: rows, SpeakerIndex: -1, Signal: MainSignalUncorrelated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hmId, err := MainHeatmapFor(p, MainHeatmapRequest{Hz: hz, Cols: cols, Rows: rows, SpeakerIndex: -1, Signal: MainSignalIdentical})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hmUncM, err := MainHeatmapFor(pMuted, MainHeatmapRequest{Hz: hz, Cols: cols, Rows: rows, SpeakerIndex: -1, Signal: MainSignalUncorrelated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hmIdM, err := MainHeatmapFor(pMuted, MainHeatmapRequest{Hz: hz, Cols: cols, Rows: rows, SpeakerIndex: -1, Signal: MainSignalIdentical})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// サブ on とサブミュートはビット一致
+			for i := range hmUnc.LevelDb {
+				if math.Float64bits(hmUnc.LevelDb[i]) != math.Float64bits(hmUncM.LevelDb[i]) ||
+					math.Float64bits(hmId.LevelDb[i]) != math.Float64bits(hmIdM.LevelDb[i]) {
+					t.Fatalf("sub muted differed from sub on: mode=%s hz=%.0f idx=%d", mode, hz, i)
+				}
+			}
+			for _, cr := range seats {
+				c, r := cr[0], cr[1]
+				x := -arena.WidthM/2 + arena.WidthM*float64(c)/float64(cols-1)
+				y := arena.DepthM * float64(r) / float64(rows-1)
+				idx := r*cols + c
+				refUnc, refId := renderDirectProcImpulsePowersWithSub(t, p, arena, x, y, hz, fft, buf)
+				wantUnc := powerToDbFloored(refUnc, MainHeatmapMinDb)
+				wantId := powerToDbFloored(refId, MainHeatmapMinDb)
+
+				if du := math.Abs(hmUnc.LevelDb[idx] - wantUnc); du > maxMapUnc {
+					maxMapUnc = du
+					worstDesc = fmt.Sprintf("mapUnc %s %.0fHz (%.1f,%.1f) got=%.3f want=%.3f", mode, hz, x, y, hmUnc.LevelDb[idx], wantUnc)
+				}
+				if di := math.Abs(hmId.LevelDb[idx] - wantId); di > maxMapId {
+					maxMapId = di
+				}
+				if math.Abs(hmUnc.LevelDb[idx]-wantUnc) > 0.25 {
+					t.Errorf("sub-on map unc >0.25 dB: %s %.0fHz (%.1f,%.1f) got=%.3f want=%.3f diff=%+.3f", mode, hz, x, y, hmUnc.LevelDb[idx], wantUnc, hmUnc.LevelDb[idx]-wantUnc)
+				}
+				if math.Abs(hmId.LevelDb[idx]-wantId) > 0.25 {
+					t.Errorf("sub-on map id >0.25 dB: %s %.0fHz (%.1f,%.1f) got=%.3f want=%.3f diff=%+.3f", mode, hz, x, y, hmId.LevelDb[idx], wantId, hmId.LevelDb[idx]-wantId)
+				}
+
+				ps := p.Clone()
+				ps.Listener.X, ps.Listener.Y = x, y
+				psM := pMuted.Clone()
+				psM.Listener.X, psM.Listener.Y = x, y
+				sUnc, err := MainSeatLevelFor(ps, MainHeatmapRequest{Hz: hz, SpeakerIndex: -1, Signal: MainSignalUncorrelated})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sId, err := MainSeatLevelFor(ps, MainHeatmapRequest{Hz: hz, SpeakerIndex: -1, Signal: MainSignalIdentical})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sUncM, err := MainSeatLevelFor(psM, MainHeatmapRequest{Hz: hz, SpeakerIndex: -1, Signal: MainSignalUncorrelated})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sIdM, err := MainSeatLevelFor(psM, MainHeatmapRequest{Hz: hz, SpeakerIndex: -1, Signal: MainSignalIdentical})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if math.Float64bits(sUnc.LevelDb) != math.Float64bits(sUncM.LevelDb) ||
+					math.Float64bits(sId.LevelDb) != math.Float64bits(sIdM.LevelDb) {
+					t.Fatalf("seat sub muted differed from sub on: mode=%s hz=%.0f", mode, hz)
+				}
+				if du := math.Abs(sUnc.LevelDb - wantUnc); du > maxSeatUnc {
+					maxSeatUnc = du
+				}
+				if di := math.Abs(sId.LevelDb - wantId); di > maxSeatId {
+					maxSeatId = di
+				}
+				if math.Abs(sUnc.LevelDb-wantUnc) > 0.2 {
+					t.Errorf("sub-on seat unc >0.2 dB: %s %.0fHz (%.1f,%.1f) got=%.3f want=%.3f diff=%+.3f", mode, hz, x, y, sUnc.LevelDb, wantUnc, sUnc.LevelDb-wantUnc)
+				}
+				if math.Abs(sId.LevelDb-wantId) > 0.2 {
+					t.Errorf("sub-on seat id >0.2 dB: %s %.0fHz (%.1f,%.1f) got=%.3f want=%.3f diff=%+.3f", mode, hz, x, y, sId.LevelDb, wantId, sId.LevelDb-wantId)
+				}
+			}
+		}
+	}
+	t.Logf("sub on xover=150 | mapUnc max=%.3f dB | mapId max=%.3f dB | seatUnc max=%.3f dB | seatId max=%.3f dB (%s)",
+		maxMapUnc, maxMapId, maxSeatUnc, maxSeatId, worstDesc)
+
+	// 2. 0 dB 基準、フィル無し、メインだけ、鳴るフィル0台は sub=off とビット一致
+	pOff := base.Clone()
+	pOff.Sub.Enabled = "off"
+	assertSameHM := func(name string, a, b MainHeatmap) {
+		t.Helper()
+		if math.Float64bits(a.RefDb) != math.Float64bits(b.RefDb) {
+			t.Fatalf("%s: RefDb mismatch %v vs %v", name, a.RefDb, b.RefDb)
+		}
+		for i := range a.LevelDb {
+			if math.Float64bits(a.LevelDb[i]) != math.Float64bits(b.LevelDb[i]) ||
+				math.Float64bits(a.InterferenceDb[i]) != math.Float64bits(b.InterferenceDb[i]) {
+				t.Fatalf("%s: bit mismatch at %d", name, i)
+			}
+		}
+	}
+	// RefDb (フィルありでも基準は不変)
+	hmAllOn, _ := MainHeatmapFor(base, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	hmAllOff, _ := MainHeatmapFor(pOff, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	if math.Float64bits(hmAllOn.RefDb) != math.Float64bits(hmAllOff.RefDb) {
+		t.Fatalf("RefDb changed by sub crossover: on=%v off=%v", hmAllOn.RefDb, hmAllOff.RefDb)
+	}
+	// メインだけ
+	hmMainOn, _ := MainHeatmapFor(base, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Target: MainTargetMain, Signal: MainSignalIdentical})
+	hmMainOff, _ := MainHeatmapFor(pOff, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Target: MainTargetMain, Signal: MainSignalIdentical})
+	assertSameHM("target=main", hmMainOn, hmMainOff)
+	// フィル無し
+	pNoFillOn, pNoFillOff := base.Clone(), pOff.Clone()
+	pNoFillOn.Venue.Fills, pNoFillOff.Venue.Fills = nil, nil
+	hmNFOn, _ := MainHeatmapFor(pNoFillOn, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	hmNFOff, _ := MainHeatmapFor(pNoFillOff, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	assertSameHM("no fills", hmNFOn, hmNFOff)
+	// 鳴るフィル0台
+	pZeroOn, pZeroOff := base.Clone(), pOff.Clone()
+	for i := range pZeroOn.Venue.Fills {
+		pZeroOn.Venue.Fills[i].Muted = true
+		pZeroOff.Venue.Fills[i].Muted = true
+	}
+	hmZOn, _ := MainHeatmapFor(pZeroOn, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	hmZOff, _ := MainHeatmapFor(pZeroOff, MainHeatmapRequest{Hz: 500, Cols: 5, Rows: 5, SpeakerIndex: -1, Signal: MainSignalIdentical})
+	assertSameHM("0 audible fills", hmZOn, hmZOff)
+
+	// 3. 近距離フィル(delay < FIR群遅延)を含む席 (5.71, 0.0) でも再生と一致する
+	pNear := base.Clone()
+	pNear.Sub.Enabled = "off"
+	pNear.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pNear.Venue.Solo = project.SoloFill
+	pNear.Listener.X, pNear.Listener.Y = 5.714285714285715, 0.0
+	refNearUnc, refNearId := renderDirectProcImpulsePowers(t, pNear, arena, pNear.Listener.X, pNear.Listener.Y, 500, fft, buf)
+	sNearUnc, err := MainSeatLevelFor(pNear, MainHeatmapRequest{Hz: 500, SpeakerIndex: -1, Target: MainTargetFill, Signal: MainSignalUncorrelated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sNearId, err := MainSeatLevelFor(pNear, MainHeatmapRequest{Hz: 500, SpeakerIndex: -1, Target: MainTargetFill, Signal: MainSignalIdentical})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := math.Abs(sNearUnc.LevelDb - powerToDbFloored(refNearUnc, MainHeatmapMinDb)); d > 0.1 {
+		t.Errorf("near-field fill seat unc mismatch: got=%.3f want=%.3f diff=%.3f", sNearUnc.LevelDb, powerToDbFloored(refNearUnc, MainHeatmapMinDb), d)
+	}
+	if d := math.Abs(sNearId.LevelDb - powerToDbFloored(refNearId, MainHeatmapMinDb)); d > 0.1 {
+		t.Errorf("near-field fill seat id mismatch: got=%.3f want=%.3f diff=%.3f", sNearId.LevelDb, powerToDbFloored(refNearId, MainHeatmapMinDb), d)
+	}
+}
+
 // TestMainHeatmapTargetsMutesAndSignals は Target/FillIndex/ミュート/Solo/RefDb不変/相関規則/検証を確かめる。
 func TestMainHeatmapTargetsMutesAndSignals(t *testing.T) {
 	arena, _ := venue.Get("arena")
@@ -525,6 +755,44 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 	}
 	if math.Abs(sug2.GainDb-sug.GainDb) > 1e-12 {
 		t.Fatalf("suggestion depended on listener/existing gain/mute: %.12f vs %.12f", sug2.GainDb, sug.GainDb)
+	}
+	if sug2.HasCurrentFillDb {
+		t.Fatalf("expected HasCurrentFillDb=false when all fills are muted, got %+v", sug2)
+	}
+
+	// 2b. 現在の各フィル音量での差(CurrentFillMinusMainDb): 不ぞろい音量と個別ミュートを反映する
+	pUniform := p.Clone()
+	for i := range pUniform.Venue.Fills {
+		pUniform.Venue.Fills[i].GainDb = sug.GainDb
+	}
+	sugU, err := SuggestFillGain(pUniform, arena, -3.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sugU.HasCurrentFillDb || math.Abs(sugU.CurrentFillMinusMainDb-sug.FillMinusMainDb) > 1e-5 {
+		t.Fatalf("uniform current diff=%.12f (has=%v), want %.12f", sugU.CurrentFillMinusMainDb, sugU.HasCurrentFillDb, sug.FillMinusMainDb)
+	}
+	pUneven := p.Clone()
+	for i := range pUneven.Venue.Fills {
+		pUneven.Venue.Fills[i].GainDb = -40
+	}
+	pUneven.Venue.Fills[0].GainDb = 12
+	sugUneven, err := SuggestFillGain(pUneven, arena, -3.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sugUneven.HasCurrentFillDb || sugUneven.CurrentFillMinusMainDb <= sugUneven.FillMinusMainDb+1.0 {
+		t.Fatalf("uneven fill gain not reflected: cur=%.2f suggested=%.2f", sugUneven.CurrentFillMinusMainDb, sugUneven.FillMinusMainDb)
+	}
+	// 大音量の1台をミュートすると現在値の差が大きく下がる
+	pUnevenMuted := pUneven.Clone()
+	pUnevenMuted.Venue.Fills[0].Muted = true
+	sugUnevenMuted, err := SuggestFillGain(pUnevenMuted, arena, -3.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sugUnevenMuted.HasCurrentFillDb || sugUnevenMuted.CurrentFillMinusMainDb >= sugUneven.CurrentFillMinusMainDb-10.0 {
+		t.Fatalf("muting loud fill did not reduce current diff: muted=%.2f unmuted=%.2f", sugUnevenMuted.CurrentFillMinusMainDb, sugUneven.CurrentFillMinusMainDb)
 	}
 
 	// 3. 範囲外で丸められて Capped=true

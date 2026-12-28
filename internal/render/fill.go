@@ -23,16 +23,18 @@ var fillGainBandsHz = []float64{1000, 1250, 1600, 2000, 2500, 3150, 4000}
 
 // FillGainSuggestion はフィルの共通ゲイン提案の結果。
 type FillGainSuggestion struct {
-	GainDb          float64      `json:"gainDb"`          // 提案する共通 gainDb (-40..12)
-	RawGainDb       float64      `json:"rawGainDb"`       // クランプ前のゲイン(dB)
-	Capped          bool         `json:"capped"`          // 範囲外で丸めたか
-	TargetRelDb     float64      `json:"targetRelDb"`     // 指定された目標レベル差(dB)
-	MainDb          float64      `json:"mainDb"`          // 代表席・1〜4kHz平均のメイン合計(dB)
-	CenterMainDb    float64      `json:"centerMainDb"`    // 客席中央・1〜4kHz平均のメイン全台合計(dB)
-	FillZeroDb      float64      `json:"fillZeroDb"`      // gainDb=0 時のフィル合計(dB)
-	FillMinusMainDb float64      `json:"fillMinusMainDb"` // 代表席でのフィルとメインの差(dB、提案ゲイン適用後)
-	Points          [][3]float64 `json:"points"`          // 計算に使った代表席
-	BandsHz         []float64    `json:"bandsHz"`         // 計算に使った 1/3 オクターブ中心周波数
+	GainDb                 float64      `json:"gainDb"`                 // 提案する共通 gainDb (-40..12)
+	RawGainDb              float64      `json:"rawGainDb"`              // クランプ前のゲイン(dB)
+	Capped                 bool         `json:"capped"`                 // 範囲外で丸めたか
+	TargetRelDb            float64      `json:"targetRelDb"`            // 指定された目標レベル差(dB)
+	MainDb                 float64      `json:"mainDb"`                 // 代表席・1〜4kHz平均のメイン合計(dB)
+	CenterMainDb           float64      `json:"centerMainDb"`           // 客席中央・1〜4kHz平均のメイン全台合計(dB)
+	FillZeroDb             float64      `json:"fillZeroDb"`             // gainDb=0 時のフィル合計(dB)
+	FillMinusMainDb        float64      `json:"fillMinusMainDb"`        // 代表席でのフィルとメインの差(dB、提案ゲイン適用後)
+	CurrentFillMinusMainDb float64      `json:"currentFillMinusMainDb"` // 代表席での現在の各フィル音量(個別ミュート除外)での合計とメインの差(dB)
+	HasCurrentFillDb       bool         `json:"hasCurrentFillDb"`       // 個別ミュートされていないフィルが1台以上あるか
+	Points                 [][3]float64 `json:"points"`                 // 計算に使った代表席
+	BandsHz                []float64    `json:"bandsHz"`                // 計算に使った 1/3 オクターブ中心周波数
 }
 
 // fillGainRefPoints は代表席(各フィルの正面と隣接フィル間の中央線、奥行きは 5 m と前方 15% の小さいほう、高さ 1.2 m)を返す。
@@ -88,8 +90,19 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 	for i := range pZero.Venue.Fills {
 		pZero.Venue.Fills[i].GainDb = 0
 	}
+	var unmutedFills []project.Fill
+	for _, f := range p.Venue.Fills {
+		if !f.Muted {
+			unmutedFills = append(unmutedFills, f)
+		}
+	}
+	var pCur project.Project
+	if len(unmutedFills) > 0 {
+		pCur = p.Clone()
+		pCur.Venue.Fills = unmutedFills
+	}
 
-	sumMain, sumFill0, sumCenterMain := 0.0, 0.0, 0.0
+	sumMain, sumFill0, sumFillCur, sumCenterMain := 0.0, 0.0, 0.0, 0.0
 	for _, hz := range fillGainBandsHz {
 		_, mainCtx, err := prepareMainHeatmapWithPreset(p, pr, MainHeatmapRequest{
 			Hz:           hz,
@@ -119,6 +132,24 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 			}
 			if isFinite(pf) && pf > 0 {
 				sumFill0 += pf
+			}
+		}
+		if len(unmutedFills) > 0 {
+			_, curCtx, err := prepareMainHeatmapWithPreset(pCur, pr, MainHeatmapRequest{
+				Hz:           hz,
+				SpeakerIndex: -1,
+				Target:       MainTargetFill,
+				Signal:       MainSignalUncorrelated,
+			})
+			if err != nil {
+				return FillGainSuggestion{}, err
+			}
+			curBufs := curCtx.newWorkerBufs()
+			for _, pt := range pts {
+				pf, _ := curCtx.evalPointPowers(pt[0], pt[1], pt[2], &curBufs)
+				if isFinite(pf) && pf > 0 {
+					sumFillCur += pf
+				}
 			}
 		}
 		pc, _ := mainCtx.evalPointPowers(centerPt[0], centerPt[1], centerPt[2], &mainBufs)
@@ -154,6 +185,13 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 		FillZeroDb:   fillZeroDb,
 		Points:       pts,
 		BandsHz:      append([]float64(nil), fillGainBandsHz...),
+	}
+	if len(unmutedFills) > 0 {
+		meanFillCur := sumFillCur / denom
+		if meanFillCur > 0 && isFinite(meanFillCur) {
+			out.CurrentFillMinusMainDb = 10*math.Log10(meanFillCur) - mainDb
+			out.HasCurrentFillDb = true
+		}
 	}
 	switch {
 	case rawDb < project.FillGainMinDb:

@@ -29,14 +29,15 @@
     // メインPA分布
     targetOptions: readonly MainTargetOption[]
     mainTargetValue: string
-    onMainTargetChange: (value: string) => void
+    onMainTargetChange: (value: string) => string
     mainInterfDisabled: boolean
+    mainDiffDisabledReason?: string
     mainHz: number
     onMainHzChange: (hz: number) => void
     mainSignal: MainSignal
     onMainSignalChange: (signal: MainSignal) => void
     mainMetric: MainMetric
-    onMainMetricChange: (metric: MainMetric) => void
+    onMainMetricChange: (metric: MainMetric) => MainMetric
     mainLoading: boolean
     mainError: string
     mainSeatLoading: boolean
@@ -64,6 +65,7 @@
     mainTargetValue,
     onMainTargetChange,
     mainInterfDisabled,
+    mainDiffDisabledReason = '',
     mainHz,
     onMainHzChange,
     mainSignal,
@@ -173,7 +175,10 @@
       <span>対象</span>
       <select
         value={mainTargetValue}
-        onchange={(e) => onMainTargetChange(e.currentTarget.value)}
+        onchange={(e) => {
+          const accepted = onMainTargetChange(e.currentTarget.value)
+          e.currentTarget.value = accepted
+        }}
         aria-label="メインPA分布の対象スピーカー"
       >
         {#each targetOptions as opt (opt.value)}
@@ -199,16 +204,22 @@
       <span>表示</span>
       <select
         value={mainMetric}
-        onchange={(e) => onMainMetricChange(e.currentTarget.value as MainMetric)}
+        onchange={(e) => {
+          const accepted = onMainMetricChange(e.currentTarget.value as MainMetric)
+          e.currentTarget.value = accepted
+        }}
         aria-label="メインPA分布の表示種別"
       >
         <option value="level">届く大きさ</option>
         <option value="interference" disabled={mainInterfDisabled}>打ち消し</option>
         {#if hasBaseline}
-          <option value="diff">比較元との差</option>
+          <option value="diff" disabled={Boolean(mainDiffDisabledReason)} title={mainDiffDisabledReason || undefined}>比較元との差</option>
         {/if}
       </select>
     </label>
+    {#if hasBaseline && mainDiffDisabledReason}
+      <span class="hm-hint" role="status">比較元との差は無効: {mainDiffDisabledReason}</span>
+    {/if}
 
     <div class="hm-compare">
       <button type="button" class="hm-btn" disabled={compareDisabled} onclick={onCaptureBaseline}>

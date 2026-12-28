@@ -20,6 +20,7 @@ import {
   clampFillZ,
   clearAllMuteAndSolo,
   computeFillMinusMainDb,
+  fillLayoutKey,
   getFillDelayWarnings,
   getFillLoudWarning,
   isFillAudible,
@@ -157,15 +158,26 @@ test('delay and loudness warnings trigger at exact thresholds', () => {
   assert.equal(capW[0].kind, 'capped')
   assert.ok(capW[0].message.includes('200'))
 
-  // Loudness > 6 dB
-  const gainSug = { gainDb: -6, rawGainDb: -6, capped: false, mainDb: -20, centerMainDb: 0, fillZeroDb: -7, fillMinusMainDb: 7 }
-  assert.equal(getFillLoudWarning(gainSug, [sampleFill({ gainDb: -6 })]), FILL_LOUD_WARN_TEXT)
-  assert.equal(getFillLoudWarning(gainSug, [sampleFill({ gainDb: -7 })]), '') // -7 + (-7) - (-20) = 6.0 (not > 6)
-  assert.equal(computeFillMinusMainDb(gainSug, [sampleFill({ gainDb: -6.5 })]), 6.5)
-  assert.equal(getFillLoudWarning(gainSug, [sampleFill({ gainDb: -6.5 })]), FILL_LOUD_WARN_TEXT)
+  // Loudness > 6 dB (uses Go-computed currentFillMinusMainDb / hasCurrentFillDb)
+  const gainSug = {
+    gainDb: -6,
+    rawGainDb: -6,
+    capped: false,
+    mainDb: -20,
+    centerMainDb: 0,
+    fillZeroDb: -7,
+    fillMinusMainDb: -3, // 提案ゲイン適用後は -3 dB でも、現在値が 7 dB なら注意を出す
+    currentFillMinusMainDb: 7,
+    hasCurrentFillDb: true,
+  }
+  assert.equal(computeFillMinusMainDb(gainSug), 7)
+  assert.equal(getFillLoudWarning(gainSug), FILL_LOUD_WARN_TEXT)
+  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 6 }), '')
+  assert.equal(computeFillMinusMainDb({ ...gainSug, currentFillMinusMainDb: 12, hasCurrentFillDb: false }), null)
+  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 12, hasCurrentFillDb: false }), '')
 })
 
-test('buildFillSuggestKey ignores gainDb, delayMs, and muted', () => {
+test('buildFillSuggestKey tracks gainDb and muted while ignoring delayMs', () => {
   const p: FillSuggestKeyProject = {
     venue: {
       preset: 'arena',
@@ -189,7 +201,21 @@ test('buildFillSuggestKey ignores gainDb, delayMs, and muted', () => {
   assert.equal(
     buildFillSuggestKey({
       ...p,
-      venue: { ...p.venue, fills: [sampleFill({ gainDb: -12, delayMs: 50, muted: true })] },
+      venue: { ...p.venue, fills: [sampleFill({ delayMs: 50 })] },
+    }),
+    k0,
+  )
+  assert.notEqual(
+    buildFillSuggestKey({
+      ...p,
+      venue: { ...p.venue, fills: [sampleFill({ gainDb: -12 })] },
+    }),
+    k0,
+  )
+  assert.notEqual(
+    buildFillSuggestKey({
+      ...p,
+      venue: { ...p.venue, fills: [sampleFill({ muted: true })] },
     }),
     k0,
   )
@@ -208,4 +234,10 @@ test('buildFillSuggestKey ignores gainDb, delayMs, and muted', () => {
     k0,
   )
   assert.equal(buildFillSuggestKey({ ...p, venue: { ...p.venue, fills: [] } }), '')
+
+  // fillLayoutKey detects venue preset or main speaker changes
+  const lk0 = fillLayoutKey(p)
+  assert.notEqual(fillLayoutKey({ venue: { ...p.venue, preset: 'hall' } }), lk0)
+  assert.notEqual(fillLayoutKey({ venue: { ...p.venue, speakers: [{ x: -10, y: 0, z: 8, aimYawDeg: -5, aimTiltDeg: -10 }] } }), lk0)
+  assert.equal(fillLayoutKey({ venue: { preset: p.venue.preset, speakers: p.venue.speakers } }), lk0)
 })

@@ -4,7 +4,7 @@ import { EventsOn, OnFileDrop } from '../../wailsjs/runtime/runtime'
 import type { main, params, project, render, venue } from '../../wailsjs/go/models'
 import { player } from './player.svelte'
 import { parseBandSeries, type BandSeries } from './spectrum'
-import { clearAllMuteAndSolo, areAllFillsMuted, toggleVenueSolo } from './fills'
+import { clearAllMuteAndSolo, areAllFillsMuted, fillLayoutKey, toggleVenueSolo } from './fills'
 import type { HeatmapMode } from './mainHeatmap'
 import {
   consumeAppliedBaselineHandoff,
@@ -67,6 +67,7 @@ class AppState {
   private suggestSeq = 0
   private appliedBaselineSeq = 0
   private fillBaselineSeq = 0
+  private addFillSeq = 0
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -279,10 +280,13 @@ class AppState {
   async addDefaultFrontFills() {
     if (!this.proj) return
     const beforeProj = $state.snapshot(this.proj) as project.Project
+    const beforeLayoutKey = fillLayoutKey(beforeProj)
     const resetSeq = this.layoutResetSeq
+    const mine = ++this.addFillSeq
     try {
       const next = await Go.AddDefaultFrontFills(beforeProj)
-      if (!this.proj || this.layoutResetSeq !== resetSeq) return
+      if (mine !== this.addFillSeq || !this.proj || this.layoutResetSeq !== resetSeq) return
+      if (fillLayoutKey(this.proj) !== beforeLayoutKey) return
       // 既存の比較元がなければ追加前を比較元にする(VenueMap 側で判定)
       this.pendingFillBaseline = {
         seq: ++this.fillBaselineSeq,
@@ -290,9 +294,9 @@ class AppState {
         presetId: beforeProj.venue.preset,
         resetSeq,
       }
-      this.proj = next
+      this.proj.venue.fills = next.venue.fills
     } catch (e) {
-      this.fail(e)
+      if (mine === this.addFillSeq) this.fail(e)
     }
   }
 
