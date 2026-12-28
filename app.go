@@ -377,6 +377,22 @@ func (a *App) MainSeatLevel(p project.Project, req render.MainHeatmapRequest) (r
 	return render.MainSeatLevelFor(p, req)
 }
 
+// SuggestArray は全メインスピーカーの傾き(全台共通)・開き角・下段への集中を提案する。
+// 新しい要求やアプリ終了(App.shutdown)で進行中の探索を中断する。
+// 中断された場合は空の結果(Project.Version==0)と nil を返す。
+func (a *App) SuggestArray(p project.Project) (render.ArraySuggestion, error) {
+	_, ctx, done := a.jobs.Begin(a.ctx, "arraySuggest")
+	defer done()
+	res, err := render.SuggestArray(ctx, p)
+	if err != nil {
+		if ctx.Err() != nil {
+			return render.ArraySuggestion{}, nil
+		}
+		return render.ArraySuggestion{}, err
+	}
+	return res, nil
+}
+
 // SubAlignResult は AlignSubArray の結果(更新後のプロジェクトと時間合わせ情報)。
 type SubAlignResult struct {
 	Project project.Project `json:"project"`

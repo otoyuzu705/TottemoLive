@@ -169,6 +169,7 @@ type Spatial struct {
 	ArrayElements int     `json:"arrayElements"`
 	ArrayLengthM  float64 `json:"arrayLengthM"`
 	ArraySplayDeg float64 `json:"arraySplayDeg"`
+	ArrayCurve    float64 `json:"arrayCurve"`
 }
 
 type Reverb struct {

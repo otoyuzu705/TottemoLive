@@ -45,6 +45,7 @@
     mainFringeNote: string
     mainInterfNote: string
     hasBaseline: boolean
+    compareDisabled?: boolean
     baselineNotice: string
     onCaptureBaseline: () => void
     onClearBaseline: () => void
@@ -76,6 +77,7 @@
     mainFringeNote,
     mainInterfNote,
     hasBaseline,
+    compareDisabled = false,
     baselineNotice,
     onCaptureBaseline,
     onClearBaseline,
@@ -209,11 +211,11 @@
     </label>
 
     <div class="hm-compare">
-      <button type="button" class="hm-btn" onclick={onCaptureBaseline}>
+      <button type="button" class="hm-btn" disabled={compareDisabled} onclick={onCaptureBaseline}>
         いまの配置を比較元にする
       </button>
       {#if hasBaseline}
-        <button type="button" class="hm-btn" onclick={onClearBaseline}>
+        <button type="button" class="hm-btn" disabled={compareDisabled} onclick={onClearBaseline}>
           比較元を消す
         </button>
       {/if}

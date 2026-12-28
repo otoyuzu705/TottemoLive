@@ -73,6 +73,8 @@ type DirectBandModel struct {
 	// 詳細ラインアレイの基準値(k ∈ [kMin..kMax])
 	refSmooth    []float64
 	refRmsSmooth []float64
+	// 詳細ラインアレイの素子位置・向き(ローカル座標、前計算して高速評価する)
+	elemPoses []arrayElemPose
 
 	// 帯域内の評価周波数 f_q ごとの Hann 窓カーネル重み
 	dirRows []bandKernelRow
@@ -271,9 +273,12 @@ func NewDirectBandModel(sr int, hz float64, dir DirectivityParams, padBins int) 
 			m.tV = ntV
 		}
 
-		// 詳細ラインアレイの基準値(refDist, rolloff=0, h=0, v=0)を1回だけ計算
+		// 詳細ラインアレイの基準値(γ=1 の同じ S・L・n、refDist, rolloff=0, h=0, v=0)を1回だけ計算
+		// こうすると円弧と J カーブを同じ入力レベルで比べられる。
 		refDist := detailedArrayRefDistM(dir.ArrayLengthM)
-		refElems := buildDetailedElems(refDist, 0, 0, 0, dir)
+		refParams := dir
+		refParams.ArrayCurve = 1
+		refElems := buildDetailedElems(refDist, 0, 0, 0, refParams)
 		refPow := make([]float64, m.numRaw)
 		refRms := make([]float64, m.numRaw)
 		for j := 0; j < m.numRaw; j++ {
@@ -283,6 +288,9 @@ func NewDirectBandModel(sr int, hz float64, dir DirectivityParams, padBins int) 
 		}
 		m.refSmooth = m.smoothRange(refPow)
 		m.refRmsSmooth = m.smoothRange(refRms)
+		if clampArrayCurve(dir.ArrayCurve) != 1.0 {
+			m.elemPoses = computeArrayElemPoses(dir.ArrayElements, dir.ArrayLengthM, dir.ArraySplayDeg, dir.ArrayCurve)
+		}
 	}
 	return m
 }
@@ -342,10 +350,154 @@ func evalRowsResp(rows []bandKernelRow, kBase int, mags, dst []float64) float64 
 	return sumP / float64(len(rows))
 }
 
-// buildDetailedElemsInto はローカル座標系の上下対称な円弧に N 個の素子中心を配置し、
+// arrayElemPose は詳細ラインアレイの1素子分のローカル座標での位置(pf, pu)とピッチ角(alphaRad)。
+type arrayElemPose struct {
+	pf, pu   float64
+	alphaRad float64
+}
+
+// 8点 Gauss-Legendre 求積の正側分点と重み。
+var gl8X = [4]float64{
+	0.18343464249564980,
+	0.52553240991632899,
+	0.79666647741362674,
+	0.96028985649753623,
+}
+
+var gl8W = [4]float64{
+	0.36268378337836198,
+	0.31370664587788729,
+	0.22238103445337447,
+	0.10122853629037626,
+}
+
+// clampArrayCurve は下段への集中 γ を安全な [1, 4] に丸める(0/NaN/Inf は 1)。
+func clampArrayCurve(curve float64) float64 {
+	g := finiteOr(curve, 1.0)
+	if g < 1.0 {
+		return 1.0
+	}
+	if g > 4.0 {
+		return 4.0
+	}
+	return g
+}
+
+// integrateJCurveStep は t ∈ [a, b](t=0 が上端、t=1 が下端)の J カーブ接線積分を返す。
+// s = L*(0.5 - t), ds = -L*dt より d(pf)/dt = L*sin(α(t)), d(pu)/dt = -L*cos(α(t))。
+// α(t) = S/2 - S*t^γ。a==0 のときは t=b*u^2 の置換で t=0 近傍の非整数べきの精度を保つ。
+func integrateJCurveStep(a, b, lengthM, splayRad, gamma float64) (dpf, dpu float64) {
+	if a == b {
+		return 0, 0
+	}
+	halfS := splayRad * 0.5
+	eval := func(t float64) (sf, su float64) {
+		alpha := halfS - splayRad*math.Pow(t, gamma)
+		s, c := math.Sincos(alpha)
+		return lengthM * s, -lengthM * c
+	}
+	if a == 0 {
+		// t = b * u^2, dt = 2*b*u*du (u ∈ [0, 1])
+		for k := 0; k < 4; k++ {
+			for _, sign := range [2]float64{-1, 1} {
+				u := 0.5 + 0.5*sign*gl8X[k]
+				t := b * u * u
+				sf, su := eval(t)
+				w := 0.5 * gl8W[k] * 2 * b * u
+				dpf += w * sf
+				dpu += w * su
+			}
+		}
+		return dpf, dpu
+	}
+	mid := 0.5 * (a + b)
+	half := 0.5 * (b - a)
+	for k := 0; k < 4; k++ {
+		dx := half * gl8X[k]
+		w := half * gl8W[k]
+		sf1, su1 := eval(mid - dx)
+		sf2, su2 := eval(mid + dx)
+		dpf += w * (sf1 + sf2)
+		dpu += w * (su1 + su2)
+	}
+	return dpf, dpu
+}
+
+// computeArrayElemPoses は各素子(i=0 が下端側、i=n-1 が上端側)のローカル位置とピッチ角を返す。
+// γ=1 および S < 1e-6 は既存の円弧・直線の式をそのまま通す(ビット一致)。
+func computeArrayElemPoses(arrayElements int, arrayLengthM, arraySplayDeg, arrayCurve float64) []arrayElemPose {
+	n := arrayElements
+	if n < 1 {
+		n = 1
+	}
+	lengthM := math.Max(finiteOr(arrayLengthM, 0), 0)
+	splayDeg := math.Min(math.Max(finiteOr(arraySplayDeg, 0), 0), 170)
+	splayRad := splayDeg * math.Pi / 180
+	gamma := clampArrayCurve(arrayCurve)
+	invN := 1.0 / float64(n)
+	poses := make([]arrayElemPose, n)
+
+	if gamma == 1.0 || splayRad < 1e-6 {
+		for i := 0; i < n; i++ {
+			u := (float64(i)+0.5)*invN - 0.5
+			alpha := u * splayRad
+			var pf, pu float64
+			if splayRad < 1e-6 {
+				pu = u * lengthM
+				pf = -0.5 * pu * alpha
+			} else {
+				r := lengthM / splayRad
+				sh := math.Sin(alpha * 0.5)
+				pf = -2.0 * r * sh * sh
+				pu = r * math.Sin(alpha)
+			}
+			poses[i] = arrayElemPose{pf: pf, pu: pu, alphaRad: alpha}
+		}
+		return poses
+	}
+
+	halfS := splayRad * 0.5
+	// 弧長中点 t=0.5 を原点 (0, 0) にし、上側(t < 0.5)・下側(t > 0.5)それぞれ区間ごとに積分する。
+	// t_i = 1 - (i+0.5)/n (i=0 が下端側、i=n-1 が上端側)。
+	// 下側(t >= 0.5)は i が減る向きに t が増える。
+	pf, pu, prevT := 0.0, 0.0, 0.5
+	for i := n - 1; i >= 0; i-- {
+		t := 1.0 - (float64(i)+0.5)*invN
+		if t < 0.5 {
+			continue
+		}
+		dpf, dpu := integrateJCurveStep(prevT, t, lengthM, splayRad, gamma)
+		pf += dpf
+		pu += dpu
+		prevT = t
+		alpha := halfS - splayRad*math.Pow(t, gamma)
+		poses[i] = arrayElemPose{pf: pf, pu: pu, alphaRad: alpha}
+	}
+	// 上側(t < 0.5)は i が増える向きに t が減る。
+	pf, pu, prevT = 0.0, 0.0, 0.5
+	for i := 0; i < n; i++ {
+		t := 1.0 - (float64(i)+0.5)*invN
+		if t >= 0.5 {
+			continue
+		}
+		dpf, dpu := integrateJCurveStep(t, prevT, lengthM, splayRad, gamma)
+		pf -= dpf
+		pu -= dpu
+		prevT = t
+		alpha := halfS - splayRad*math.Pow(t, gamma)
+		poses[i] = arrayElemPose{pf: pf, pu: pu, alphaRad: alpha}
+	}
+	return poses
+}
+
+// buildDetailedElemsInto はローカル座標系の円弧/Jカーブに N 個の素子中心を配置し、
 // 受音点(中心距離 dist、水平角 hDeg、垂直角 vDeg)に対する各素子の幾何と指向性係数を前計算して
 // 既存スライス elems へ書き込む。buildDetailedElems が nil を渡して共有する。
 func buildDetailedElemsInto(elems []detailedElem, dist, rolloff, hDeg, vDeg float64, p DirectivityParams) []detailedElem {
+	return buildDetailedElemsWithPoses(elems, nil, dist, rolloff, hDeg, vDeg, p)
+}
+
+func buildDetailedElemsWithPoses(elems []detailedElem, poses []arrayElemPose, dist, rolloff, hDeg, vDeg float64, p DirectivityParams) []detailedElem {
 	n := p.ArrayElements
 	if n < 1 {
 		n = 1
@@ -357,6 +509,7 @@ func buildDetailedElemsInto(elems []detailedElem, dist, rolloff, hDeg, vDeg floa
 	lengthM := math.Max(finiteOr(p.ArrayLengthM, 0), 0)
 	splayDeg := math.Min(math.Max(finiteOr(p.ArraySplayDeg, 0), 0), 170)
 	splayRad := splayDeg * math.Pi / 180
+	gamma := clampArrayCurve(p.ArrayCurve)
 
 	distSafe := math.Max(finiteOr(dist, RefDistanceM), detailedArrayMinDistM)
 	rolloffSafe := finiteOr(rolloff, 0)
@@ -378,20 +531,31 @@ func buildDetailedElemsInto(elems []detailedElem, dist, rolloff, hDeg, vDeg floa
 
 	invN := 1.0 / float64(n)
 	elemLen := lengthM * invN
+	useJCurve := poses == nil && gamma != 1.0 && splayRad >= 1e-6
+	if useJCurve {
+		poses = computeArrayElemPoses(n, lengthM, splayDeg, gamma)
+	}
 	for i := 0; i < n; i++ {
-		u := (float64(i)+0.5)*invN - 0.5
-		alpha := u * splayRad
-		ca, sa := math.Cos(alpha), math.Sin(alpha)
-		var pf, pu float64
-		if splayRad < 1e-6 {
-			// splay=0 は直線。極小角度では 2 次テイラー展開で桁落ちを避ける。
-			pu = u * lengthM
-			pf = -0.5 * pu * alpha
+		var pf, pu, alpha, ca, sa float64
+		if poses != nil {
+			pose := poses[i]
+			pf, pu, alpha = pose.pf, pose.pu, pose.alphaRad
+			sa, ca = math.Sincos(alpha)
 		} else {
-			r := lengthM / splayRad
-			sh := math.Sin(alpha * 0.5)
-			pf = -2.0 * r * sh * sh // R * (cos(alpha) - 1) <= 0 (上下端ほど後退)
-			pu = r * sa
+			// γ=1 および S < 1e-6 は既存の式をそのまま通す(ビット一致)。
+			u := (float64(i)+0.5)*invN - 0.5
+			alpha = u * splayRad
+			ca, sa = math.Cos(alpha), math.Sin(alpha)
+			if splayRad < 1e-6 {
+				// splay=0 は直線。極小角度では 2 次テイラー展開で桁落ちを避ける。
+				pu = u * lengthM
+				pf = -0.5 * pu * alpha
+			} else {
+				r := lengthM / splayRad
+				sh := math.Sin(alpha * 0.5)
+				pf = -2.0 * r * sh * sh // R * (cos(alpha) - 1) <= 0 (上下端ほど後退)
+				pu = r * sa
+			}
 		}
 
 		df := tf - pf
@@ -581,7 +745,7 @@ func (m *DirectBandModel) FilterBandResp(dist, rolloff, airScale float64, comp A
 	// 指向性あり(dirTaps=321, normDC=false)
 	mags := ws.mags[:m.numBins]
 	if m.detailed {
-		ws.elems = buildDetailedElemsInto(ws.elems, dist, rolloff, hDeg, vDeg, m.dir)
+		ws.elems = buildDetailedElemsWithPoses(ws.elems, m.elemPoses, dist, rolloff, hDeg, vDeg, m.dir)
 		refDist := detailedArrayRefDistM(m.dir.ArrayLengthM)
 		headroom := detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg, m.dir)
 		m.evalDetailedRangeFast(ws.elems, ws)

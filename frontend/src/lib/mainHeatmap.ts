@@ -47,6 +47,7 @@ export interface MainHeatmapSpatialLike {
   arrayElements: number
   arrayLengthM: number
   arraySplayDeg: number
+  arrayCurve?: number
 }
 
 export interface MainHeatmapProjectLike {
@@ -325,7 +326,8 @@ function directivityKeyPart(s: MainHeatmapSpatialLike): unknown {
   const mode = s.paDirectivity
   if (!mode || mode === 'omni') return 'omni'
   if (mode === 'horn') return ['horn', s.paHorizDeg, s.paVertDeg]
-  return [mode, s.paHorizDeg, s.paVertDeg, s.arrayElements, s.arrayLengthM, s.arraySplayDeg]
+  if (mode === 'line-array') return [mode, s.paHorizDeg, s.paVertDeg, s.arrayElements, s.arrayLengthM, s.arraySplayDeg]
+  return [mode, s.paHorizDeg, s.paVertDeg, s.arrayElements, s.arrayLengthM, s.arraySplayDeg, s.arrayCurve ?? 1]
 }
 
 function mainCommonProjectKeyParts(

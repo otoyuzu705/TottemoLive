@@ -133,3 +133,7 @@ export function SubHeatmap(arg1, arg2, arg3, arg4) {
 export function SubTiming(arg1) {
   return window['go']['main']['App']['SubTiming'](arg1);
 }
+
+export function SuggestArray(arg1) {
+  return window['go']['main']['App']['SuggestArray'](arg1);
+}

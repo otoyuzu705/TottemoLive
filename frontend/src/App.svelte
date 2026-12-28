@@ -39,10 +39,14 @@
   })
 
   // Projectが変わったら、200ms待ってプレビューを作り直す(連続した変更は1回にまとまる)
+  // 提案の表示中にプロジェクトが変わった場合は提案を破棄する
   $effect(() => {
     if (!app.proj) return
-    JSON.stringify(app.proj)
-    untrack(() => app.schedulePreview())
+    const key = JSON.stringify(app.proj)
+    untrack(() => {
+      app.checkSuggestionValidity(key)
+      app.schedulePreview()
+    })
   })
 
   // 原音(A/B用)は、素材・ゲインが変わったときだけ作り直す

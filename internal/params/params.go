@@ -88,7 +88,8 @@ var specs = []ParamSpec{
 	advanced(ParamSpec{Path: "spatial.arrayElements", Label: "ラインアレイ素子数", Group: "spatial", Kind: KindInt, Unit: "本",
 		Min: 1, Max: 16, Step: 1, Default: 8, Scale: "linear", Advanced: true}),
 	advanced(f("spatial.arrayLengthM", "ラインアレイ全長", "spatial", "m", 0.5, 8, 0.1, 2.4)),
-	advanced(f("spatial.arraySplayDeg", "ラインアレイ角度差", "spatial", "°", 0, 30, 1, 4)),
+	advanced(f("spatial.arraySplayDeg", "ラインアレイ角度差", "spatial", "°", 0, 60, 1, 4)),
+	advanced(f("spatial.arrayCurve", "ラインアレイ下段への集中", "spatial", "", 1, 4, 0.1, 1)),
 
 	f("reverb.earlyMix", "初期反射量", "reverb", "", 0, 1.5, 0.01, 0.5),
 	advanced(ParamSpec{Path: "reverb.earlyOrder", Label: "初期反射の次数", Group: "reverb", Kind: KindInt, Unit: "次",
