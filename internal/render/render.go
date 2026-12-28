@@ -186,6 +186,7 @@ func paDirectivityFor(s project.Spatial) spatial.DirectivityParams {
 		ArrayElements: s.ArrayElements,
 		ArrayLengthM:  s.ArrayLengthM,
 		ArraySplayDeg: s.ArraySplayDeg,
+		ArrayCurve:    s.ArrayCurve,
 	}
 }
 
@@ -197,6 +198,9 @@ func paDirectivityKey(s project.Spatial) spatial.DirectivityParams {
 	}
 	if d.Mode != spatial.DirectivityLineArray && d.Mode != spatial.DirectivityLineArrayDetailed {
 		d.ArrayElements, d.ArrayLengthM, d.ArraySplayDeg = 0, 0, 0
+	}
+	if d.Mode != spatial.DirectivityLineArrayDetailed {
+		d.ArrayCurve = 0
 	}
 	return d
 }

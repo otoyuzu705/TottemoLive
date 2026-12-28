@@ -9,6 +9,9 @@
     computeSideInsetLayout,
     effectiveVertBeamDeg as calcEffectiveVertBeamDeg,
     elementSideQuad,
+    formatReachLines,
+    formatReachText,
+    intersectRayWithEarPlane,
     isLineArrayDetailed,
     isLineArraySingleHorn,
     polygonPointsAttr,
@@ -349,6 +352,106 @@
   let mainSeatBaselineRaw = $state<{ reqKey: string; res: render.MainSeatLevel } | null>(null)
   let baselineNotice = $state('')
 
+  // 角度提案プレビュー中に一時退避する表示状態(やめる・破棄で元に戻す)
+  let prevSuggestState: {
+    mode: HeatmapMode
+    baseline: { meta: MainHeatmapBaselineMeta; proj: project.Project } | null
+    baselineRaw: { reqKey: string; res: render.MainHeatmap } | null
+    seatBaselineRaw: { reqKey: string; res: render.MainSeatLevel } | null
+    metric: MainMetric
+  } | null = null
+  let lastHandledAppliedSeq = 0
+
+  const activeSuggestion = $derived(app.arraySuggestion)
+  const displayProj = $derived(activeSuggestion ? activeSuggestion.res.project : app.proj)
+  const activeMainBaseline = $derived<{ meta: MainHeatmapBaselineMeta; proj: project.Project } | null>(
+    activeSuggestion
+      ? {
+          meta: {
+            presetId: activeSuggestion.baseProj.venue.preset,
+            resetSeq: activeSuggestion.resetSeq,
+            speakerCount: activeSuggestion.baseProj.venue.speakers.length,
+          },
+          proj: activeSuggestion.baseProj,
+        }
+      : mainBaseline,
+  )
+
+  function switchHeatmapModeTemp(next: HeatmapMode) {
+    heatmapMode = next
+    if (next !== 'sub') {
+      heatmapCtrl.cancel()
+      heatmapLoading = false
+      heatmapError = ''
+      heatmapData = null
+    }
+    if (next !== 'main') {
+      mainCtrl.cancel()
+      mainLoading = false
+      mainError = ''
+      mainData = null
+      mainSeatCtrl.cancel()
+      mainSeatLoading = false
+      mainSeatError = ''
+      mainSeatRaw = null
+      mainSeatBaselineRaw = null
+    }
+  }
+
+  // 角度提案の開始・適用・キャンセル/破棄に応じて分布表示と比較元を切り替える
+  $effect(() => {
+    const applied = app.appliedBaseline
+    const sug = app.arraySuggestion
+    untrack(() => {
+      if (applied && applied.seq !== lastHandledAppliedSeq) {
+        lastHandledAppliedSeq = applied.seq
+        prevSuggestState = null
+        mainBaseline = {
+          meta: {
+            presetId: applied.presetId,
+            resetSeq: applied.resetSeq,
+            speakerCount: applied.proj.venue.speakers.length,
+          },
+          proj: applied.proj,
+        }
+        mainBaselineRaw = null
+        mainSeatBaselineRaw = null
+        baselineNotice = ''
+        if (heatmapMode !== 'main') {
+          switchHeatmapModeTemp('main')
+        }
+        return
+      }
+      if (sug && prevSuggestState === null) {
+        prevSuggestState = {
+          mode: heatmapMode,
+          baseline: mainBaseline,
+          baselineRaw: mainBaselineRaw,
+          seatBaselineRaw: mainSeatBaselineRaw,
+          metric: mainMetric,
+        }
+        mainBaselineRaw = null
+        mainSeatBaselineRaw = null
+        baselineNotice = ''
+        if (heatmapMode !== 'main') {
+          switchHeatmapModeTemp('main')
+        }
+        return
+      }
+      if (!sug && prevSuggestState !== null) {
+        const prev = prevSuggestState
+        prevSuggestState = null
+        mainBaseline = prev.baseline
+        mainBaselineRaw = prev.baselineRaw
+        mainSeatBaselineRaw = prev.seatBaselineRaw
+        mainMetric = sanitizeMainMetric(prev.metric, mainSpeakerIndex, prev.baseline !== null)
+        if (heatmapMode !== prev.mode) {
+          switchHeatmapModeTemp(prev.mode)
+        }
+      }
+    })
+  })
+
   // 会場プリセット変更・別プロジェクト読込・新規作成で比較元を破棄
   $effect(() => {
     const presetId = preset?.id ?? ''
@@ -367,13 +470,13 @@
 
   // スピーカー数変化(比較元あり含む)に対象を合わせる
   $effect(() => {
-    const curCount = app.proj?.venue.speakers.length ?? 0
-    const baseCount = mainBaseline?.meta.speakerCount
+    const curCount = displayProj?.venue.speakers.length ?? 0
+    const baseCount = activeMainBaseline?.meta.speakerCount
     const nextIdx = sanitizeSpeakerIndex(untrack(() => mainSpeakerIndex), curCount, baseCount)
     if (nextIdx !== untrack(() => mainSpeakerIndex)) {
       mainSpeakerIndex = nextIdx
     }
-    const nextMetric = sanitizeMainMetric(untrack(() => mainMetric), nextIdx, mainBaseline !== null)
+    const nextMetric = sanitizeMainMetric(untrack(() => mainMetric), nextIdx, activeMainBaseline !== null)
     if (nextMetric !== untrack(() => mainMetric)) {
       mainMetric = nextMetric
     }
@@ -403,15 +506,15 @@
   }
 
   function setMainSpeakerIndex(index: number) {
-    const curCount = app.proj?.venue.speakers.length ?? 0
-    const nextIdx = sanitizeSpeakerIndex(index, curCount, mainBaseline?.meta.speakerCount)
+    const curCount = displayProj?.venue.speakers.length ?? 0
+    const nextIdx = sanitizeSpeakerIndex(index, curCount, activeMainBaseline?.meta.speakerCount)
     mainSpeakerIndex = nextIdx
-    const nextMetric = sanitizeMainMetric(mainMetric, nextIdx, mainBaseline !== null)
+    const nextMetric = sanitizeMainMetric(mainMetric, nextIdx, activeMainBaseline !== null)
     if (nextMetric !== mainMetric) mainMetric = nextMetric
   }
 
   function setMainMetric(metric: MainMetric) {
-    mainMetric = sanitizeMainMetric(metric, mainSpeakerIndex, mainBaseline !== null)
+    mainMetric = sanitizeMainMetric(metric, mainSpeakerIndex, activeMainBaseline !== null)
   }
 
   const mainGrid = $derived(
@@ -425,21 +528,21 @@
     signal: mainSignal,
   })
   const mainReqKey = $derived.by(() => {
-    if (!mainOn || !app.proj || !preset) return ''
-    return buildMainRequestKey(app.proj, mainReq, preset.widthM, preset.depthM)
+    if (!mainOn || !displayProj || !preset) return ''
+    return buildMainRequestKey(displayProj, mainReq, preset.widthM, preset.depthM)
   })
   const mainBaselineReqKey = $derived.by(() => {
-    if (!mainOn || !mainBaseline || !app.proj || !preset) return ''
-    return buildMainRequestKey(withListenerZ(mainBaseline.proj, app.proj.listener.z), mainReq, preset.widthM, preset.depthM)
+    if (!mainOn || !activeMainBaseline || !displayProj || !preset) return ''
+    return buildMainRequestKey(withListenerZ(activeMainBaseline.proj, displayProj.listener.z), mainReq, preset.widthM, preset.depthM)
   })
   const mainDisplayKey = $derived(buildMainDisplayKey(mainReqKey, mainBaselineReqKey, mainMetric))
   const mainSeatReqKey = $derived.by(() => {
-    if (!mainOn || !app.proj || !preset) return ''
-    return buildMainSeatRequestKey(app.proj, mainReq, preset.widthM, preset.depthM)
+    if (!mainOn || !displayProj || !preset) return ''
+    return buildMainSeatRequestKey(displayProj, mainReq, preset.widthM, preset.depthM)
   })
   const mainSeatBaselineReqKey = $derived.by(() => {
-    if (!mainOn || !mainBaseline || !app.proj || !preset) return ''
-    return buildMainSeatRequestKey(withListenerPos(mainBaseline.proj, app.proj.listener), mainReq, preset.widthM, preset.depthM)
+    if (!mainOn || !activeMainBaseline || !displayProj || !preset) return ''
+    return buildMainSeatRequestKey(withListenerPos(activeMainBaseline.proj, displayProj.listener), mainReq, preset.widthM, preset.depthM)
   })
   const mainSeatCombinedKey = $derived(
     mainOn && mainSeatReqKey ? JSON.stringify([mainSeatReqKey, mainSeatBaselineReqKey]) : '',
@@ -448,7 +551,7 @@
     preset ? mainFringeResolutionNote(mainSpeakerIndex, mainSignal, preset.widthM, preset.depthM, mainGrid.cols, mainGrid.rows) : '',
   )
   const mainInterfNote = $derived(
-    mainInterferenceNote(mainMetric, mainSignal, mainSpeakerIndex, app.proj?.venue.speakers.length ?? 0),
+    mainInterferenceNote(mainMetric, mainSignal, mainSpeakerIndex, displayProj?.venue.speakers.length ?? 0),
   )
 
   type MainReqArgs = {
@@ -543,14 +646,14 @@
       mainData = null
       return
     }
-    const p = untrack(() => app.proj)
+    const p = untrack(() => displayProj)
     const pr = untrack(() => preset)
     const venue = untrack(() => heatmapVenue)
     if (!p || !pr || !venue) return
 
     const curRaw = untrack(() => mainRaw)
     const baseRaw = untrack(() => mainBaselineRaw)
-    const curBase = untrack(() => mainBaseline)
+    const curBase = untrack(() => activeMainBaseline)
     const metric = untrack(() => mainMetric)
     const reqKey = untrack(() => mainReqKey)
     const baseReqKey = untrack(() => mainBaselineReqKey)
@@ -644,13 +747,13 @@
       mainSeatError = ''
       return
     }
-    const p = untrack(() => app.proj)
+    const p = untrack(() => displayProj)
     const pr = untrack(() => preset)
     if (!p || !pr) return
 
     const reqKey = untrack(() => mainSeatReqKey)
     const baseReqKey = untrack(() => mainSeatBaselineReqKey)
-    const curBase = untrack(() => mainBaseline)
+    const curBase = untrack(() => activeMainBaseline)
     const curRaw = untrack(() => mainSeatRaw)
     const baseRaw = untrack(() => mainSeatBaselineRaw)
     const needBase = curBase !== null
@@ -714,10 +817,10 @@
   const listenerMainDb = $derived.by(() => {
     if (!mainOn || !mainSeatCombinedKey || mainSeatLoading || mainSeatError) return null
     if (!mainSeatRaw || mainSeatRaw.reqKey !== mainSeatReqKey) return null
-    if (mainBaseline !== null && (!mainSeatBaselineRaw || mainSeatBaselineRaw.reqKey !== mainSeatBaselineReqKey)) {
+    if (activeMainBaseline !== null && (!mainSeatBaselineRaw || mainSeatBaselineRaw.reqKey !== mainSeatBaselineReqKey)) {
       return null
     }
-    return computeMainSeatDisplayDb(mainSeatRaw.res, mainBaseline ? mainSeatBaselineRaw!.res : null, mainMetric)
+    return computeMainSeatDisplayDb(mainSeatRaw.res, activeMainBaseline ? mainSeatBaselineRaw!.res : null, mainMetric)
   })
 
   const activeSeatDb = $derived(mainOn ? listenerMainDb : listenerRelDb)
@@ -761,15 +864,15 @@
   let subDragOffset = $state<SubDragOffset | null>(null)
   let subDragCrowded = $state(false)
   let tip = $state('')
-  const sideCeil = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? app.proj.reverb.ceilingHeightM : 40)
-  const sideSpeakerGroups = $derived(app.proj ? groupSideSpeakers(app.proj.venue.speakers) : [])
-  const paDetailed = $derived(isLineArrayDetailed(app.proj?.spatial.paDirectivity))
-  const paDetailedSingleHorn = $derived(paDetailed && isLineArraySingleHorn(app.proj?.spatial))
+  const sideCeil = $derived(displayProj && displayProj.reverb.ceilingHeightM > 0 ? displayProj.reverb.ceilingHeightM : 40)
+  const sideSpeakerGroups = $derived(displayProj ? groupSideSpeakers(displayProj.venue.speakers) : [])
+  const paDetailed = $derived(isLineArrayDetailed(displayProj?.spatial.paDirectivity))
+  const paDetailedSingleHorn = $derived(paDetailed && isLineArraySingleHorn(displayProj?.spatial))
   let focusedSideSpeakerId = $state('')
   const detailedGeometries = $derived.by(() => {
-    if (!paDetailed || !app.proj) return []
-    const sp = app.proj.spatial
-    return app.proj.venue.speakers.map((s) => ({
+    if (!paDetailed || !displayProj) return []
+    const sp = displayProj.spatial
+    return displayProj.venue.speakers.map((s) => ({
       speaker: s,
       geom: computeLineArrayGeometry({
         x: s.x,
@@ -780,6 +883,7 @@
         arrayElements: sp.arrayElements,
         arrayLengthM: sp.arrayLengthM,
         arraySplayDeg: sp.arraySplayDeg,
+        arrayCurve: sp.arrayCurve,
       }),
     }))
   })
@@ -981,7 +1085,7 @@
   }
 
   function effectiveVertBeamDeg(): number {
-    return calcEffectiveVertBeamDeg(app.proj?.spatial)
+    return calcEffectiveVertBeamDeg(displayProj?.spatial)
   }
 
   const yawRad = $derived(((app.proj?.listener.yawDeg ?? 0) * Math.PI) / 180)
@@ -1027,11 +1131,14 @@
       mainSeatDb={listenerMainDb}
       {mainFringeNote}
       {mainInterfNote}
-      hasBaseline={mainBaseline !== null}
+      hasBaseline={activeMainBaseline !== null}
       {baselineNotice}
       onCaptureBaseline={captureBaseline}
       onClearBaseline={clearBaseline}
     />
+    {#if activeSuggestion}
+      <div class="suggest-banner" role="status">提案の配置を表示中(未適用)</div>
+    {/if}
     <div class="box top">
       <svg
         bind:this={svg}
@@ -1254,8 +1361,8 @@
             {/if}
 
             <!-- PA 垂直指向性コーン(詳細時は目安表示) + 直達視線 -->
-            {#each app.proj.venue.speakers as s (s.id)}
-              {#if app.proj.spatial.paDirectivity !== 'omni'}
+            {#each (displayProj?.venue.speakers ?? app.proj.venue.speakers) as s (s.id)}
+              {#if (displayProj?.spatial.paDirectivity ?? app.proj.spatial.paDirectivity) !== 'omni'}
                 <path
                   d={sideConePath(s, preset.depthM * 0.85, effectiveVertBeamDeg())}
                   class="side-cone"
@@ -1266,8 +1373,31 @@
               <line x1={s.y} y1={-s.z} x2={app.proj.listener.y} y2={-app.proj.listener.z} class="sight" stroke-width={sideUnit * 0.14} stroke-dasharray={`${sideUnit * 0.5} ${sideUnit * 0.5}`} />
             {/each}
 
-            <!-- ラインアレイ(詳細)の実スケール素子配置 -->
+            <!-- ラインアレイ(詳細)の実スケール素子配置 + 選択中1台の耳の高さ面への向き線 -->
             {#if paDetailed}
+              {#if focusedDetail && !focusedDetail.geom.isSingleHorn}
+                <g class="la-ear-rays" aria-hidden="true">
+                  {#each focusedDetail.geom.elements as el (el.index)}
+                    {@const hit = intersectRayWithEarPlane(el.world, el.fwd, app.proj.listener.z, preset.depthM, sideView.x + sideView.w, sideView.x)}
+                    <line
+                      x1={el.world.y}
+                      y1={-el.world.z}
+                      x2={hit.endY}
+                      y2={-hit.endZ}
+                      class={hit.hitInAudience ? 'la-ear-ray' : 'la-ear-ray faint'}
+                      stroke-width={sideUnit * (hit.hitInAudience ? 0.12 : 0.08)}
+                    />
+                    {#if hit.hitInAudience && hit.hitY !== null}
+                      <circle
+                        cx={hit.hitY}
+                        cy={-app.proj.listener.z}
+                        r={sideUnit * 0.24}
+                        class="la-ear-dot"
+                      />
+                    {/if}
+                  {/each}
+                </g>
+              {/if}
               {#each detailedGeometries as d (d.speaker.id)}
                 <g class="la-world" aria-hidden="true">
                   {#if d.geom.arcCurve.length > 1}
@@ -1432,15 +1562,22 @@
             </div>
             <div
               class="inset-meta"
-              title={`${d.speaker.id}: ${d.geom.isSingleHorn ? '1本（ホーン相当）' : `${d.geom.elementCount}本 / 全長 ${d.geom.lengthM.toFixed(1)}m / 開き角 ${d.geom.splayDeg.toFixed(0)}°`} / 水平 ${yawDeg}° / 傾き ${tiltDeg}°`}
+              title={`${d.speaker.id}: ${d.geom.isSingleHorn ? '1本（ホーン相当）' : `${d.geom.elementCount}本 / 全長 ${d.geom.lengthM.toFixed(1)}m / 開き角 ${d.geom.splayDeg.toFixed(0)}° / 集中 ${d.geom.curve.toFixed(1)}`} / 水平 ${yawDeg}° / 傾き ${tiltDeg}° / ${formatReachText(d.geom, app.proj.listener.z, preset.depthM)}`}
             >
               <span>
                 {#if d.geom.isSingleHorn}
                   1本（ホーン相当）
                 {:else}
-                  {d.geom.elementCount}本 / {d.geom.lengthM.toFixed(1)}m / {d.geom.splayDeg.toFixed(0)}°
+                  {d.geom.elementCount}本 / {d.geom.lengthM.toFixed(1)}m / {d.geom.splayDeg.toFixed(0)}° / 集中 {d.geom.curve.toFixed(1)}
                 {/if}
               </span>
+              {#if !d.geom.isSingleHorn}
+                {@const reach = formatReachLines(d.geom, app.proj.listener.z, preset.depthM)}
+                <span class="inset-reach">
+                  <span>{reach.top}</span>
+                  <span>{reach.bottom}</span>
+                </span>
+              {/if}
               <span>水平 {yawDeg}° 傾き {tiltDeg}°</span>
             </div>
           </div>
@@ -1457,12 +1594,12 @@
   .box { position: relative; min-height: 0; }
   .top { flex: 1 0 240px; min-height: 240px; }
   .side-wrap { display: flex; flex-direction: column; flex-shrink: 0; gap: 2px; height: 120px; border-top: 1px solid var(--line); padding-top: 4px; min-width: 0; }
-  .side-wrap.detailed { height: 176px; }
+  .side-wrap.detailed { height: 204px; }
   .side-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-size: 11px; color: var(--muted); }
   .side-note { font-size: 10px; color: var(--muted); opacity: 0.9; white-space: nowrap; }
   .side-row { display: flex; gap: 6px; flex: 1; min-height: 0; min-width: 0; }
   .side { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; }
-  .side-inset { flex: 0 0 clamp(132px, 26%, 168px); min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .side-inset { flex: 0 0 clamp(148px, 30%, 200px); min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .inset-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 10px; color: var(--muted); min-width: 0; }
   .inset-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .inset-id { font-weight: 600; color: var(--text); }
@@ -1475,6 +1612,13 @@
   .axis-tag.right { bottom: 3px; right: 4px; }
   .inset-meta { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 10px; line-height: 1.25; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
   .inset-meta span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .inset-meta .inset-reach { display: flex; flex-direction: column; align-items: center; font-size: 9px; color: var(--text); opacity: 0.9; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.25; }
+  .inset-meta .inset-reach span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .suggest-banner { flex-shrink: 0; font-size: 11px; font-weight: 600; color: var(--warn); background: var(--panel-2); border: 1px solid var(--warn); border-radius: 4px; padding: 3px 8px; text-align: center; }
+  .la-ear-rays { pointer-events: none; }
+  .la-ear-ray { stroke: var(--warn); stroke-opacity: 0.55; }
+  .la-ear-ray.faint { stroke: var(--muted); stroke-opacity: 0.35; }
+  .la-ear-dot { fill: var(--warn); fill-opacity: 0.9; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
   .floor { fill: var(--panel-2); stroke: var(--line); stroke-width: 0.3; }
   .heatmap { pointer-events: none; transition: opacity 120ms ease; }

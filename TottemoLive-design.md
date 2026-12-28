@@ -140,7 +140,8 @@ type ParamSpec struct {
 | | `spatial.directLevelDb` | 直接音レベル | -12〜+6 dB | +1.5 | ミックス |
 | | `spatial.paDirectivity` | PA指向性 | omni / horn / line-array / line-array-detailed | omni | 直接音・初期反射 |
 | | `spatial.paHorizDeg` / `paVertDeg` | 水平・垂直の開き | 40〜160° / 20〜120° | 90° / 60° | 直接音・初期反射 |
-| | `spatial.arrayElements` / `arrayLengthM` / `arraySplayDeg` | 素子数・全長・全開き角 | 1〜16 / 0.5〜8 m / 0〜30° | 8 / 2.4 m / 4° | 直接音・初期反射 |
+| | `spatial.arrayElements` / `arrayLengthM` / `arraySplayDeg` | 素子数・全長・全開き角 | 1〜16 / 0.5〜8 m / 0〜60° | 8 / 2.4 m / 4° | 直接音・初期反射 |
+| | `spatial.arrayCurve` | 下段への集中(詳細ラインアレイのみ。1で均等な円弧、大きいほど下段だけを強く曲げる) | 1〜4 | 1 | 直接音・初期反射 |
 | 初期反射 | `reverb.earlyMix` | 反射の音量倍率 | 0〜1.5 | 0.5 | ミックス |
 | | `reverb.earlyOrder` | 反射次数の上限 | 1〜2 | 2 | 初期反射 |
 | 会場 | `reverb.ceilingHeightM` | 天井高 | 0〜80 m | 25 m | 初期反射・臨界距離 |
@@ -252,6 +253,7 @@ TottemoLive/
 | `SubHeatmap(p Project, hz float64, cols int, rows int) ([]float64, error)` | サブの低音分布(行優先の相対dB)を返す |
 | `MainHeatmap(p Project, req MainHeatmapRequest) (MainHeatmap, error)` | メインPAの直接音の分布(帯域レベル・干渉・基準レベル、行優先のdB)を返す |
 | `MainSeatLevel(p Project, req MainHeatmapRequest) (MainSeatLevel, error)` | 座席の位置で計算した、メインPAの直接音の帯域レベル・干渉・基準レベルを返す |
+| `SuggestArray(p Project) (ArraySuggestion, error)` | メインの傾き・開き角・下段への集中の提案と、変更前後の客席の比較を返す。渡したProjectは変えない |
 | `SubTiming(p Project) (SubTiming, error)` | サブ各台の実効遅延、前後ペアの遅延差、クロスオーバーでのメインとの位相差を返す |
 | `AlignSubArray(p Project) (SubAlignResult, error)` | 前後差を保ったまま共通遅延を再計算したProjectと、その時間合わせの状態を返す |
 | `ListSoundPresets() []SoundPresetInfo` | 音作りプリセット一覧(出荷時 + ユーザー保存) |
@@ -345,7 +347,7 @@ TottemoLive/
   "sub": { "enabled": "on", "levelDb": 3, "crossoverHz": 90, "model": "classic", "alignment": "foh", "reflectionMix": 0.35, "modeMix": 0.2 },
   "spatial": {
     "paDirectivity": "omni", "paHorizDeg": 90, "paVertDeg": 60,
-    "arrayElements": 8, "arrayLengthM": 2.4, "arraySplayDeg": 4,
+    "arrayElements": 8, "arrayLengthM": 2.4, "arraySplayDeg": 4, "arrayCurve": 1,
     "hrirSet": "brown-duda",
     "headShadow": 1.0,
     "distanceRolloff": 0.55,
@@ -446,6 +448,19 @@ v1.4.1 で、新規プロジェクトの初期状態(座席 y = 19 m と、PA・
 簡易ラインアレイでは垂直方向を滑らかな扇形で近似する。全開き角 s の内側は等倍、外側では `θ = |v| − s/2` に上記の減衰式を使う。全長 L、波長 λ、素子数 n に対し実効長を `min(L, √(λL/s))`（s はラジアン、0なら L）とし、線音源の半角を `asin(min(1, 0.603λ / 実効長))` とする。単体半角を上限にし、単体と線音源の半角を 1 対 n−1 で重み付けする。素子ごとの位相干渉や距離別の近距離音場は再現しない。
 
 詳細ラインアレイ（`line-array-detailed`）は、全長 L の円弧を n 等分し、各区間の中点に同じホーンを置く。全開き角 s をラジアンで表し、0 始まりの素子番号 i に対して u = (i + 0.5)/n − 0.5 とする。前方と上方の座標はそれぞれ (L/s)(cos(us) − 1)、(L/s)sin(us)、素子の仰角は us。s = 0 の場合は (0, Lu) に直線配置する。1素子では従来のホーンを使う。
+
+`spatial.arrayCurve`（γ）を1より大きくすると、上段をまっすぐに保ち、下段ほど強く曲げるJカーブになる。上端から測った弧長の割合を t とし、その位置の仰角を `α(t) = s/2 − s·t^γ` とする。上端の +s/2 と下端の −s/2 は γ によらず同じで、間の配分だけが変わる。素子の位置は、弧長の中点を原点として (sin α, −cos α)·L を t で数値積分して求める。γ = 1 では上の円弧の式をそのまま使い、再生音は変わらない。正面の基準値は同じ L・s・n の γ = 1 で計算するため、円弧とJカーブを同じ入力レベルで比べられる。
+
+### 角度の提案
+
+`App.SuggestArray(project)` は、メイン全台に共通の傾き、開き角、下段への集中を提案する（`internal/render/array_suggest.go`）。素子数、全長、位置、水平の向きは変えない。
+
+- 客席の24点（奥行き8 × 横3）で1・2・4・8 kHzの直接音の大きさを求め、全帯域・全点の平均からの差の二乗平均平方根を「場所と音色のばらつき」とする。正面の基準値は開き角ごとに変わるため、案どうしの絶対レベルは比べない。
+- 客席中央で4帯域の最大と最小の差が3 dB以内の案を優先し、その中でばらつきが最も小さいものを選ぶ。3 dB以内の案が無い会場では、超過分をばらつきに足した値で選び、残る差を画面に出す。
+- 上端は最後列への角度+2°より上に向けず、下端は奥行き10%の点への角度−2°より下に向けない。制限しないと、全席を指向性の下限（−24 dB）に落として平坦に見せる案や、客席の手前の床に向ける案が選ばれる。
+- 詳細ラインアレイを使っている場合、ばらつきが今より小さくならなければ変更しない。ほかの指向性のときは詳細ラインアレイへの切り替えを含めて提案する。無指向は実際のスピーカーより均一に届くので、切り替えるとばらつきの数値が増えることがある。
+- 提案は適用するまで `Project` に入らず、再生音も変わらない。地図には提案と現在の差を出し、表示中にプロジェクトが変わったら提案を破棄する。適用後は変更前の配置を比較元として残す。
+- 残響の大きさは指向性に連動しない。直接音が小さくなる案では響きの割合が増えるため、客席中央の変化量を表に出す。
 
 直接音は座席まで、初期反射は鏡像法で求めた経路の出射方向と距離を使って各素子からの距離 dᵢ を求める。アレイ中心からの距離を d とし、素子ごとの指向性に距離減衰の比 G(dᵢ)/G(d) と位相差 −2πf(dᵢ − d)/343 を反映し、複素振幅の和を n で割る。各素子の高さ L/n による垂直方向の広がりは、素子から見た仰角 vᵢ に対して x = πf(L/n)sin(vᵢ)/343 とし、振幅に sin(x)/x を掛ける（x = 0 では1）。経路全体の距離減衰 G(d) は従来どおり別に掛ける。
 

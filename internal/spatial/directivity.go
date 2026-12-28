@@ -46,6 +46,7 @@ type DirectivityParams struct {
 	ArrayElements int     // ラインアレイの素子数(1〜16)
 	ArrayLengthM  float64 // ラインアレイ全長(m)
 	ArraySplayDeg float64 // ラインアレイ全体の垂直スプレイ角(度)
+	ArrayCurve    float64 // 下段への集中(γ, 1〜4)。line-array-detailed のみ有効。1=円弧、0/未設定も1扱い
 }
 
 // Active は指向性処理が有効か("omni" または空なら false)。
@@ -273,7 +274,9 @@ func detailedArrayGainAt(f, dist, rolloff, hDeg, vDeg float64, p DirectivityPara
 	}
 	refDist := detailedArrayRefDistM(p.ArrayLengthM)
 	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
-	refElems := buildDetailedElems(refDist, 0, 0, 0, p)
+	refParams := p
+	refParams.ArrayCurve = 1
+	refElems := buildDetailedElems(refDist, 0, 0, 0, refParams)
 	headroom := detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg, p)
 	if f <= 0 {
 		p0, rmsP0, hornP0 := evalDetailedPowAt(0, elems)
@@ -330,7 +333,9 @@ func DetailedArraySpectrum(dist, rolloff, hDeg, vDeg float64, p DirectivityParam
 
 	refDist := detailedArrayRefDistM(p.ArrayLengthM)
 	elems := buildDetailedElems(dist, rolloff, hDeg, vDeg, p)
-	refElems := buildDetailedElems(refDist, 0, 0, 0, p)
+	refParams := p
+	refParams.ArrayCurve = 1
+	refElems := buildDetailedElems(refDist, 0, 0, 0, refParams)
 	headroom := detailedArrayBoundHeadroom(dist, refDist, hDeg, vDeg, p)
 
 	powRaw := make([]float64, numBins)
