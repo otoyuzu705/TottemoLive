@@ -109,7 +109,7 @@ type DirectStream struct {
 // NewDirectStream は、距離 dist(m)・方位 azDeg・仰角 elDeg のスピーカーの直接音を計算する処理器を返す。
 func NewDirectStream(sr int, dist, azDeg, elDeg float64, set Set, p DirectParams) *DirectStream {
 	// 空気吸収・PA指向性(線形位相FIR)の群遅延ぶん、伝搬遅延から引いて、全体の遅れを合わせる(近すぎて引けないぶんは遅れる)
-	filt := CombineFIRs(dist, p.AirAbsorption, p.AirComp, p.HorizAngleDeg, p.VertAngleDeg, p.Directivity, sr)
+	filt := combineFIRsWithRolloff(dist, p.Rolloff, p.AirAbsorption, p.AirComp, p.HorizAngleDeg, p.VertAngleDeg, p.Directivity, sr)
 	delay := DelaySamples(dist, sr)
 	lead := 0
 	if filt != nil {

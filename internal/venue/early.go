@@ -235,10 +235,15 @@ func reflectionMag(f float64, img ImageSource, wall, floor Material) (spec, scat
 
 // designMagFIR は振幅特性 magFn(f) を持つ線形位相FIR(長さ earlyFiltTaps)を設計する。
 func designMagFIR(sr int, magFn func(f float64) float64) []float32 {
+	return designMagFIRBins(sr, func(_ int, f float64) float64 { return magFn(f) })
+}
+
+// designMagFIRBins はビン番号 k と周波数 f(Hz) から振幅特性 magFn(k, f) を持つ線形位相FIRを設計する。
+func designMagFIRBins(sr int, magFn func(k int, f float64) float64) []float32 {
 	spec := make([]complex128, earlyFiltFFT/2+1)
 	for k := range spec {
-		m := magFn(float64(k) * float64(sr) / earlyFiltFFT)
-		if m < 0 {
+		m := magFn(k, float64(k)*float64(sr)/earlyFiltFFT)
+		if math.IsNaN(m) || math.IsInf(m, 0) || m < 0 {
 			m = 0
 		}
 		spec[k] = complex(m, 0)
@@ -322,10 +327,21 @@ func BuildSpeakerEarlyIR(pr Preset, r project.Reverb, l project.Listener, s proj
 			continue
 		}
 		distGain := spatial.Gain(img.DistM, opts.Rolloff)
+		// 詳細ラインアレイは鏡像ごとに1回だけ指向性スペクトル(実経路長・出射方向)を計算し、鏡面・散乱で共用する
+		var dirSpec []float64
+		if opts.Directivity.Mode == spatial.DirectivityLineArrayDetailed {
+			dirSpec = spatial.DetailedArraySpectrum(img.DistM, opts.Rolloff, img.DepHDeg, img.DepVDeg, opts.Directivity, sr, earlyFiltFFT/2+1)
+		}
+		dirGainAt := func(k int, f float64) float64 {
+			if dirSpec != nil {
+				return dirSpec[k]
+			}
+			return spatial.DirectivityGain(f, img.DepHDeg, img.DepVDeg, opts.Directivity)
+		}
 		// 鏡面成分の周波数特性(壁材質・観客密度 × PA指向性 × 空気吸収)
-		specFIR := designMagFIR(sr, func(f float64) float64 {
+		specFIR := designMagFIRBins(sr, func(k int, f float64) float64 {
 			sm, _ := reflectionMag(f, img, wall, floor)
-			g := sm * spatial.DirectivityGain(f, img.DepHDeg, img.DepVDeg, opts.Directivity)
+			g := sm * dirGainAt(k, f)
 			if opts.AirAbsorption > 0 && img.DistM > 0 {
 				attn := math.Min(opts.AirAbsorption*spatial.AirAbsorptionDbPerM(f)*img.DistM, 80.0)
 				if opts.AirComp.Amount > 0 && opts.AirComp.RefDistM > 0 {
@@ -352,9 +368,9 @@ func BuildSpeakerEarlyIR(pr Preset, r project.Reverb, l project.Listener, s proj
 		if scatMid > 0.02 {
 			rng := rand.New(rand.NewSource(baseSeed + int64(i)*104729 + int64(img.NX*31+img.NY*17+img.NZ*7)))
 			// 鏡面と同じ方向・距離・指向性・散乱帯域特性の短い減衰ノイズ
-			scatFIR := designMagFIR(sr, func(f float64) float64 {
+			scatFIR := designMagFIRBins(sr, func(k int, f float64) float64 {
 				_, scm := reflectionMag(f, img, wall, floor)
-				g := scm * spatial.DirectivityGain(f, img.DepHDeg, img.DepVDeg, opts.Directivity)
+				g := scm * dirGainAt(k, f)
 				if opts.AirAbsorption > 0 && img.DistM > 0 {
 					attn := math.Min(opts.AirAbsorption*spatial.AirAbsorptionDbPerM(f)*img.DistM, 80.0)
 					if opts.AirComp.Amount > 0 && opts.AirComp.RefDistM > 0 {

@@ -152,3 +152,66 @@ func TestCriticalDistanceFor(t *testing.T) {
 		t.Error("higher audience density should shorten RT and increase critical distance")
 	}
 }
+
+func TestEarlyIRWithLineArrayDetailed(t *testing.T) {
+	pr, _ := Get("hall")
+	set, _ := spatial.LoadSet(spatial.BrownDudaName, 48000, spatial.SetOptions{HeadShadow: 1})
+	l := project.Listener{X: 0, Y: 18, Z: 1.2}
+	s := project.Speaker{ID: "L", X: -6, Y: 0, Z: 6, AimYawDeg: -5, AimTiltDeg: -10}
+	r := pr.Reverb
+	r.EarlyOrder = 1
+	r.WallMaterial = "concrete"
+
+	omniOpts := EarlyOptions{Rolloff: 0.55, AirAbsorption: 1, Directivity: spatial.DirectivityParams{Mode: spatial.DirectivityOmni}}
+	hornOpts := EarlyOptions{Rolloff: 0.55, AirAbsorption: 1, Directivity: spatial.DirectivityParams{Mode: spatial.DirectivityHorn, HorizDeg: 90, VertDeg: 60}}
+	arrOpts := EarlyOptions{
+		Rolloff: 0.55, AirAbsorption: 1,
+		Directivity: spatial.DirectivityParams{
+			Mode: spatial.DirectivityLineArray, HorizDeg: 90, VertDeg: 60,
+			ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4,
+		},
+	}
+	detOpts := EarlyOptions{
+		Rolloff: 0.55, AirAbsorption: 1,
+		Directivity: spatial.DirectivityParams{
+			Mode: spatial.DirectivityLineArrayDetailed, HorizDeg: 90, VertDeg: 60,
+			ArrayElements: 8, ArrayLengthM: 2.4, ArraySplayDeg: 4,
+		},
+	}
+	detOneOpts := detOpts
+	detOneOpts.Directivity.ArrayElements = 1
+
+	irOmni := BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, omniOpts)
+	irHorn := BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, hornOpts)
+	irArr := BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, arrOpts)
+	irDet := BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, detOpts)
+	irDetOne := BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, detOneOpts)
+
+	eOmni, eHorn, eArr, eDet := irEnergy(irOmni), irEnergy(irHorn), irEnergy(irArr), irEnergy(irDet)
+	t.Logf("early IR energy: omni=%.6f horn=%.6f line-array=%.6f line-array-detailed=%.6f", eOmni, eHorn, eArr, eDet)
+	if eDet >= eOmni {
+		t.Errorf("line-array-detailed should reduce early reflection energy vs omni: det=%v omni=%v", eDet, eOmni)
+	}
+	if eDet == eArr || eDet == eHorn {
+		t.Errorf("line-array-detailed should differ from horn/simple line-array")
+	}
+	// N=1 は horn とビット一致
+	for c := range irHorn {
+		for i := range irHorn[c] {
+			if irDetOne[c][i] != irHorn[c][i] {
+				t.Fatalf("N=1 early IR differs from horn at ch=%d i=%d: %g vs %g", c, i, irDetOne[c][i], irHorn[c][i])
+			}
+		}
+	}
+	// スプレイ角・傾き変更で初期反射が変化すること
+	detWideOpts := detOpts
+	detWideOpts.Directivity.ArraySplayDeg = 24
+	eDetWide := irEnergy(BuildSpeakerEarlyIR(pr, r, l, s, set, 48000, detWideOpts))
+	sSteep := s
+	sSteep.AimTiltDeg = -25
+	eDetSteep := irEnergy(BuildSpeakerEarlyIR(pr, r, l, sSteep, set, 48000, detOpts))
+	t.Logf("detailed early IR sensitivity: splay4=%.6f splay24=%.6f tilt-25=%.6f", eDet, eDetWide, eDetSteep)
+	if eDetWide == eDet || eDetSteep == eDet {
+		t.Errorf("early IR should respond to splay and tilt changes")
+	}
+}
