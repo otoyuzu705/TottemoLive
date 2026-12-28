@@ -484,6 +484,69 @@ export namespace project {
 
 }
 
+export namespace render {
+	
+	export class MainHeatmap {
+	    levelDb: number[];
+	    interferenceDb: number[];
+	    refDb: number;
+	    cols: number;
+	    rows: number;
+	    hz: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MainHeatmap(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.levelDb = source["levelDb"];
+	        this.interferenceDb = source["interferenceDb"];
+	        this.refDb = source["refDb"];
+	        this.cols = source["cols"];
+	        this.rows = source["rows"];
+	        this.hz = source["hz"];
+	    }
+	}
+	export class MainHeatmapRequest {
+	    hz: number;
+	    cols: number;
+	    rows: number;
+	    speakerIndex: number;
+	    signal: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MainHeatmapRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hz = source["hz"];
+	        this.cols = source["cols"];
+	        this.rows = source["rows"];
+	        this.speakerIndex = source["speakerIndex"];
+	        this.signal = source["signal"];
+	    }
+	}
+	export class MainSeatLevel {
+	    levelDb: number;
+	    interferenceDb: number;
+	    refDb: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MainSeatLevel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.levelDb = source["levelDb"];
+	        this.interferenceDb = source["interferenceDb"];
+	        this.refDb = source["refDb"];
+	    }
+	}
+
+}
+
 export namespace settings {
 	
 	export class Settings {
