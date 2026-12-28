@@ -13,9 +13,11 @@ import {
   buildMainDisplayKey,
   buildMainRequestKey,
   buildMainSeatRequestKey,
+  buildMainTargetOptions,
   computeMainDisplayValues,
   computeMainSeatDisplayDb,
   formatBandLabel,
+  formatMainTargetValue,
   mainFringeResolutionNote,
   mainHeatmapCanvasSize,
   mainHeatmapColor,
@@ -23,8 +25,12 @@ import {
   mainHeatmapGridSize,
   mainHeatmapZeroPercent,
   mainInterferenceNote,
+  mainTargetToRequestFields,
   parseHeatmapMode,
+  parseMainTargetValue,
   sanitizeMainMetric,
+  sanitizeMainMetricForTarget,
+  sanitizeMainTarget,
   sanitizeSpeakerIndex,
   shouldDiscardBaseline,
   withListenerPos,
@@ -345,4 +351,126 @@ test('mainFringeResolutionNote and mainInterferenceNote match conditions and wor
   assert.equal(mainInterferenceNote('interference', 'identical', -1, 2), '')
   assert.equal(mainInterferenceNote('level', 'uncorrelated', -1, 2), '')
   assert.equal(mainInterferenceNote('interference', 'uncorrelated', 0, 2), '')
+})
+
+test('buildMainTargetOptions preserves legacy options without fills and adds fill options when fills exist', () => {
+  const speakers = [{ id: 'L' }, { id: 'R' }]
+  const noFillOpts = buildMainTargetOptions(speakers, [])
+  assert.deepEqual(
+    noFillOpts.map((o) => [o.value, o.label]),
+    [
+      ['-1', '全台'],
+      ['0', 'L'],
+      ['1', 'R'],
+    ],
+  )
+  assert.equal(formatMainTargetValue({ kind: 'all' }, false), '-1')
+  assert.equal(formatMainTargetValue({ kind: 'speaker', index: 1 }, false), '1')
+
+  const fills = [{ id: 'FF1' }, { id: 'FF2' }]
+  const fillOpts = buildMainTargetOptions(speakers, fills)
+  assert.deepEqual(
+    fillOpts.map((o) => [o.value, o.label]),
+    [
+      ['all', '全台+補助'],
+      ['main', 'メインだけ'],
+      ['fill', '補助だけ'],
+      ['speaker:0', 'L'],
+      ['speaker:1', 'R'],
+      ['fill:0', 'FF1'],
+      ['fill:1', 'FF2'],
+    ],
+  )
+  assert.deepEqual(parseMainTargetValue('all'), { kind: 'all' })
+  assert.deepEqual(parseMainTargetValue('main'), { kind: 'main' })
+  assert.deepEqual(parseMainTargetValue('fill'), { kind: 'fill' })
+  assert.deepEqual(parseMainTargetValue('speaker:1'), { kind: 'speaker', index: 1 })
+  assert.deepEqual(parseMainTargetValue('fill:0'), { kind: 'fillSingle', index: 0 })
+
+  assert.deepEqual(mainTargetToRequestFields({ kind: 'all' }), { target: '', speakerIndex: -1 })
+  assert.deepEqual(mainTargetToRequestFields({ kind: 'main' }), { target: 'main', speakerIndex: -1 })
+  assert.deepEqual(mainTargetToRequestFields({ kind: 'fill' }), { target: 'fill', speakerIndex: -1 })
+  assert.deepEqual(mainTargetToRequestFields({ kind: 'fillSingle', index: 1 }), { target: 'fill', speakerIndex: -1, fillIndex: 1 })
+
+  // Sanitize target & metric
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', index: 1 }, 2, 0), { kind: 'all' })
+  assert.deepEqual(sanitizeMainTarget({ kind: 'fillSingle', index: 1 }, 2, 2, 2, 1), { kind: 'all' })
+  assert.deepEqual(sanitizeMainTarget({ kind: 'main' }, 2, 0), { kind: 'all' })
+  assert.equal(sanitizeMainMetricForTarget('interference', { kind: 'fillSingle', index: 0 }, false), 'level')
+  assert.equal(sanitizeMainMetricForTarget('interference', { kind: 'fill' }, false), 'interference')
+})
+
+test('main heatmap request key includes only relevant fills and mute/solo fields', () => {
+  const fillA = { id: 'FF1', x: -2, y: 0, z: 1.4, aimYawDeg: 0, aimTiltDeg: -2, input: 'mono', gainDb: -3, delayMs: 10, lowCutHz: 120, horizDeg: 100, vertDeg: 60, muted: false }
+  const fillB = { ...fillA, id: 'FF2', x: 2, muted: true }
+  const p = {
+    ...baseProject(),
+    venue: {
+      ...baseProject().venue,
+      fills: [fillA, fillB],
+      mainMuted: false,
+      subMuted: false,
+      solo: '',
+    },
+  }
+  const reqAll: render.MainHeatmapRequest = { hz: 1000, cols: 45, rows: 39, speakerIndex: -1, signal: 'uncorrelated' }
+  const k0 = buildMainRequestKey(p, reqAll, 80, 70)
+
+  // subMuted does NOT affect main/fill direct sound heatmap
+  assert.equal(buildMainRequestKey({ ...p, venue: { ...p.venue, subMuted: true } }, reqAll, 80, 70), k0)
+  // muted fill changes & fill.id do NOT affect Target=""
+  assert.equal(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, fills: [{ ...fillA, id: 'FF1x' }, { ...fillB, gainDb: 9, x: 5 }] } }, reqAll, 80, 70),
+    k0,
+  )
+  // audible fill change DOES affect Target=""
+  assert.notEqual(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, fills: [{ ...fillA, gainDb: 0 }, fillB] } }, reqAll, 80, 70),
+    k0,
+  )
+  // mainMuted and solo DO affect Target=""
+  assert.notEqual(buildMainRequestKey({ ...p, venue: { ...p.venue, mainMuted: true } }, reqAll, 80, 70), k0)
+  assert.notEqual(buildMainRequestKey({ ...p, venue: { ...p.venue, solo: 'fill' } }, reqAll, 80, 70), k0)
+
+  // Target="main" ignores fills, mainMuted, subMuted, solo
+  const reqMain: render.MainHeatmapRequest = { ...reqAll, target: 'main' }
+  const km0 = buildMainRequestKey(p, reqMain, 80, 70)
+  assert.equal(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, mainMuted: true, subMuted: true, solo: 'fill', fills: [{ ...fillA, gainDb: 12 }] } }, reqMain, 80, 70),
+    km0,
+  )
+
+  // Target="fill" ignores mute/solo and includes all fills
+  const reqFill: render.MainHeatmapRequest = { ...reqAll, target: 'fill' }
+  const kf0 = buildMainRequestKey(p, reqFill, 80, 70)
+  assert.equal(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, mainMuted: true, solo: 'main', fills: [fillA, { ...fillB, muted: false }] } }, reqFill, 80, 70),
+    kf0,
+  )
+  assert.notEqual(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, fills: [fillA, { ...fillB, delayMs: 25 }] } }, reqFill, 80, 70),
+    kf0,
+  )
+
+  // Single fillIndex ignores other fills & mute/solo
+  const reqSingle: render.MainHeatmapRequest = { ...reqAll, target: 'fill', fillIndex: 0 }
+  const ks0 = buildMainRequestKey(p, reqSingle, 80, 70)
+  assert.equal(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, solo: 'main', fills: [{ ...fillA, muted: true }, { ...fillB, gainDb: 12 }] } }, reqSingle, 80, 70),
+    ks0,
+  )
+  assert.notEqual(
+    buildMainRequestKey({ ...p, venue: { ...p.venue, fills: [{ ...fillA, lowCutHz: 200 }, fillB] } }, reqSingle, 80, 70),
+    ks0,
+  )
+
+  // Seat key also respects target/fill/mute rules
+  assert.equal(
+    buildMainSeatRequestKey({ ...p, venue: { ...p.venue, subMuted: true } }, reqAll, 80, 70),
+    buildMainSeatRequestKey(p, reqAll, 80, 70),
+  )
+  assert.notEqual(
+    buildMainSeatRequestKey({ ...p, venue: { ...p.venue, mainMuted: true } }, reqAll, 80, 70),
+    buildMainSeatRequestKey(p, reqAll, 80, 70),
+  )
 })

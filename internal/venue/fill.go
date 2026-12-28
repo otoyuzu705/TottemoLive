@@ -9,14 +9,16 @@ import (
 )
 
 const (
-	// defaultFrontFillOffsetMs はフロントフィル初期配置で使う既定の時間差(メインより遅らせる ms)。
-	defaultFrontFillOffsetMs = 5.0
+	// DefaultFrontFillOffsetMs はフロントフィル初期配置・遅延提案で使う既定の時間差(メインより遅らせる ms)。
+	DefaultFrontFillOffsetMs = 5.0
 	// defaultFrontFillHeightM はフロントフィル初期配置の高さ(耳の高さ 1.2 m より少し上)。
 	defaultFrontFillHeightM = 1.4
 	// defaultFrontFillTiltDeg はフロントフィル初期配置の上下傾き(客席前方へわずかに下向き)。
 	defaultFrontFillTiltDeg = -2.0
 	// defaultFrontFillRefDepthFrac はフロントフィル代表席の奥行き割合(客席の前方 15%)。
 	defaultFrontFillRefDepthFrac = 0.15
+	// defaultFrontFillRefMaxDepthM はフロントフィル代表席の奥行き上限(m)。
+	defaultFrontFillRefMaxDepthM = 5.0
 	// defaultFrontFillRefHeightM はフロントフィル代表席の耳の高さ(m)。
 	defaultFrontFillRefHeightM = 1.2
 )
@@ -33,9 +35,10 @@ type FillDelaySuggestion struct {
 }
 
 // DefaultFrontFillRefPoint はフロントフィルの遅延提案に使う既定の代表席を返す
-// (そのフィルの x、客席奥行きの前方 15%、耳の高さ 1.2 m)。
+// (そのフィルの x、奥行きは 5 m と客席奥行きの 15% の小さいほう、耳の高さ 1.2 m)。
 func DefaultFrontFillRefPoint(pr Preset, f project.Fill) [3]float64 {
-	return [3]float64{f.X, pr.DepthM * defaultFrontFillRefDepthFrac, defaultFrontFillRefHeightM}
+	y := math.Min(defaultFrontFillRefMaxDepthM, pr.DepthM*defaultFrontFillRefDepthFrac)
+	return [3]float64{f.X, y, defaultFrontFillRefHeightM}
 }
 
 // SuggestFillDelay は代表席 point(メインとフィルが重なる位置)において、
@@ -153,7 +156,7 @@ func DefaultFrontFillLayout(pr Preset, mains []project.Speaker) []project.Fill {
 	}
 	for i := range fills {
 		pt := DefaultFrontFillRefPoint(pr, fills[i])
-		if sug, err := SuggestFillDelay(tmp, pr, i, pt, defaultFrontFillOffsetMs); err == nil {
+		if sug, err := SuggestFillDelay(tmp, pr, i, pt, DefaultFrontFillOffsetMs); err == nil {
 			fills[i].DelayMs = sug.DelayMs
 		}
 	}

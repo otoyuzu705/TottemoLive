@@ -39,10 +39,15 @@ func TestSuggestFillDelay(t *testing.T) {
 		{ID: "FF3", Kind: project.FillKindFront, X: 0, Y: 0, Z: 1.4},
 	}
 
-	// 代表席の既定値
+	// 代表席の既定値(5 m と客席奥行きの 15% の小さいほう)
 	pt := DefaultFrontFillRefPoint(arena, p.Venue.Fills[0])
-	if pt != ([3]float64{0, arena.DepthM * 0.15, 1.2}) {
+	if pt != ([3]float64{0, math.Min(5.0, arena.DepthM*0.15), 1.2}) {
 		t.Fatalf("default ref point = %v", pt)
+	}
+	club, _ := Get("club")
+	ptClub := DefaultFrontFillRefPoint(club, p.Venue.Fills[0])
+	if ptClub != ([3]float64{0, club.DepthM * 0.15, 1.2}) {
+		t.Fatalf("club default ref point = %v, want %v", ptClub, [3]float64{0, club.DepthM * 0.15, 1.2})
 	}
 
 	// 通常ケース(メインの方が遠いので正の遅延)
@@ -142,5 +147,52 @@ func TestDefaultFrontFillLayout(t *testing.T) {
 				t.Errorf("%s[%d]: delay=%v, want suggested %v", pr.ID, i, f.DelayMs, sug.DelayMs)
 			}
 		}
+	}
+}
+
+// 前方 5 m(中央・フィル正面・フィル間)で、既定フロントフィルが最も早いメインより早く届かないことを確かめる。
+func TestDefaultFrontFillNotEarlierAtFront5m(t *testing.T) {
+	earliestArrivalMs := func(x, y, z float64, mains []project.Speaker, fills []project.Fill) (mainMs, fillMs float64) {
+		mainMs = math.Inf(1)
+		for _, s := range mains {
+			d := subDist3([3]float64{s.X, s.Y, s.Z}, [3]float64{x, y, z})
+			ms := d / spatial.SpeedOfSound * 1000.0
+			if ms < mainMs {
+				mainMs = ms
+			}
+		}
+		fillMs = math.Inf(1)
+		for _, f := range fills {
+			d := subDist3([3]float64{f.X, f.Y, f.Z}, [3]float64{x, y, z})
+			ms := d/spatial.SpeedOfSound*1000.0 + f.DelayMs
+			if ms < fillMs {
+				fillMs = ms
+			}
+		}
+		return mainMs, fillMs
+	}
+
+	for _, pr := range List() {
+		if pr.DepthM < 5.0 {
+			continue
+		}
+		fills := DefaultFrontFillLayout(pr, pr.Speakers)
+		pts := [][2]float64{{0, 5}}
+		for _, f := range fills {
+			pts = append(pts, [2]float64{f.X, 5})
+		}
+		for i := 0; i+1 < len(fills); i++ {
+			pts = append(pts, [2]float64{(fills[i].X + fills[i+1].X) * 0.5, 5})
+		}
+		for _, pt := range pts {
+			mMs, fMs := earliestArrivalMs(pt[0], pt[1], defaultFrontFillRefHeightM, pr.Speakers, fills)
+			if fMs < mMs-1e-9 {
+				t.Errorf("%s at (%.2f, %.1f): fill arrives %.3f ms earlier than main (main=%.3f fill=%.3f)",
+					pr.ID, pt[0], pt[1], mMs-fMs, mMs, fMs)
+			}
+		}
+		mC, fC := earliestArrivalMs(0, pr.DepthM*0.5, defaultFrontFillRefHeightM, pr.Speakers, fills)
+		mR, fR := earliestArrivalMs(0, pr.DepthM*0.9, defaultFrontFillRefHeightM, pr.Speakers, fills)
+		t.Logf("%s: delay0=%.2f ms, center dt=%+.2f ms, rear dt=%+.2f ms", pr.ID, fills[0].DelayMs, fC-mC, fR-mR)
 	}
 }

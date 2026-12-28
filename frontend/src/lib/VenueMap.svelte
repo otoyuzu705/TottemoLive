@@ -57,22 +57,28 @@
     type HeatmapVenueShape,
   } from './subHeatmap'
   import {
-    HEATMAP_MODE_KEY,
     MAIN_HEATMAP_DEFAULT_HZ,
+    HEATMAP_MODE_KEY,
     buildMainDisplayKey,
     buildMainRequestKey,
     buildMainSeatRequestKey,
+    buildMainTargetOptions,
     computeMainDisplayValues,
     computeMainSeatDisplayDb,
+    formatMainTargetValue,
+    isSingleTargetSelection,
     mainFringeResolutionNote,
     mainHeatmapCanvasSize,
     mainHeatmapColor,
     mainHeatmapGridSize,
     mainInterferenceNote,
+    mainTargetToRequestFields,
     parseHeatmapMode,
+    parseMainTargetValue,
     sampleMainHeatmapDb,
     sanitizeMainMetric,
-    sanitizeSpeakerIndex,
+    sanitizeMainMetricForTarget,
+    sanitizeMainTarget,
     shouldDiscardBaseline,
     withListenerPos,
     withListenerZ,
@@ -80,7 +86,18 @@
     type MainHeatmapBaselineMeta,
     type MainMetric,
     type MainSignal,
+    type MainTargetSelection,
   } from './mainHeatmap'
+  import { MUTE_SOLO_BANNER_TEXT, isFillAudible, isSystemMuteOrSoloActive } from './fills'
+  import {
+    FILL_DOT_R_UNITS,
+    FILL_SHAPE_H_UNITS,
+    FILL_SHAPE_W_UNITS,
+    computeFillHandleLayouts,
+    groupSideFills,
+    stepFillSideZ,
+    stepFillTop,
+  } from './fillHandles'
   import HeatmapControls from './HeatmapControls.svelte'
   import type { project, render } from '../../wailsjs/go/models'
 
@@ -346,7 +363,7 @@
 
   // --- メインPA直接音分布 ---
   let mainHz = $state(MAIN_HEATMAP_DEFAULT_HZ)
-  let mainSpeakerIndex = $state(-1)
+  let mainTarget = $state<MainTargetSelection>({ kind: 'all' })
   let mainSignal = $state<MainSignal>('uncorrelated')
   let mainMetric = $state<MainMetric>('level')
   let mainLoading = $state(false)
@@ -361,10 +378,20 @@
   let mainSeatBaselineRaw = $state<{ reqKey: string; res: render.MainSeatLevel } | null>(null)
   let baselineNotice = $state('')
 
+  const muteSoloActive = $derived(isSystemMuteOrSoloActive(app.proj?.venue))
+  const mainReqFields = $derived(mainTargetToRequestFields(mainTarget))
+  const mainInterfDisabled = $derived(isSingleTargetSelection(mainTarget))
+
   const activeSuggestion = $derived(
     app.arraySuggestion && !app.arraySuggestion.res.unavailable ? app.arraySuggestion : null,
   )
   const displayProj = $derived(activeSuggestion ? activeSuggestion.res.project : app.proj)
+  const mainTargetOptions = $derived(
+    buildMainTargetOptions(displayProj?.venue.speakers ?? [], displayProj?.venue.fills),
+  )
+  const mainTargetValue = $derived(
+    formatMainTargetValue(mainTarget, (displayProj?.venue.fills?.length ?? 0) > 0),
+  )
   const activeMainBaseline = $derived<{ meta: MainHeatmapBaselineMeta; proj: project.Project } | null>(
     activeSuggestion
       ? {
@@ -445,10 +472,33 @@
         mainBaseline = prev.baseline
         mainBaselineRaw = prev.baselineRaw
         mainSeatBaselineRaw = prev.seatBaselineRaw
-        mainMetric = sanitizeMainMetric(prev.metric, mainSpeakerIndex, prev.baseline !== null)
+        mainMetric = sanitizeMainMetricForTarget(prev.metric, mainTarget, prev.baseline !== null)
         if (heatmapMode !== prev.mode) {
           switchHeatmapModeTemp(prev.mode)
         }
+      }
+    })
+  })
+
+  // フロントフィル追加時: 既に比較元が決まっていればそのまま、なければ追加前を比較元にする
+  $effect(() => {
+    void app.pendingFillBaseline
+    untrack(() => {
+      const pending = app.consumePendingFillBaseline()
+      if (!pending || activeSuggestion) return
+      if (mainBaseline === null) {
+        mainBaseline = {
+          meta: {
+            presetId: pending.presetId,
+            resetSeq: pending.resetSeq,
+            speakerCount: pending.proj.venue.speakers.length,
+            fillCount: pending.proj.venue.fills?.length ?? 0,
+          },
+          proj: pending.proj,
+        }
+        mainBaselineRaw = null
+        mainSeatBaselineRaw = null
+        baselineNotice = ''
       }
     })
   })
@@ -469,15 +519,23 @@
     }
   })
 
-  // スピーカー数変化(比較元あり含む)に対象を合わせる
+  // スピーカー・フィル数変化(比較元あり含む)に対象を合わせる
   $effect(() => {
     const curCount = displayProj?.venue.speakers.length ?? 0
+    const curFillCount = displayProj?.venue.fills?.length ?? 0
     const baseCount = activeMainBaseline?.meta.speakerCount
-    const nextIdx = sanitizeSpeakerIndex(untrack(() => mainSpeakerIndex), curCount, baseCount)
-    if (nextIdx !== untrack(() => mainSpeakerIndex)) {
-      mainSpeakerIndex = nextIdx
+    const baseFillCount = activeMainBaseline?.meta.fillCount
+    const curTarget = untrack(() => mainTarget)
+    const nextTarget = sanitizeMainTarget(curTarget, curCount, curFillCount, baseCount, baseFillCount)
+    if (
+      nextTarget.kind !== curTarget.kind ||
+      ((nextTarget.kind === 'speaker' || nextTarget.kind === 'fillSingle') &&
+        (curTarget.kind === 'speaker' || curTarget.kind === 'fillSingle') &&
+        nextTarget.index !== curTarget.index)
+    ) {
+      mainTarget = nextTarget
     }
-    const nextMetric = sanitizeMainMetric(untrack(() => mainMetric), nextIdx, activeMainBaseline !== null)
+    const nextMetric = sanitizeMainMetricForTarget(untrack(() => mainMetric), nextTarget, activeMainBaseline !== null)
     if (nextMetric !== untrack(() => mainMetric)) {
       mainMetric = nextMetric
     }
@@ -490,6 +548,7 @@
         presetId: preset.id,
         resetSeq: app.layoutResetSeq,
         speakerCount: app.proj.venue.speakers.length,
+        fillCount: app.proj.venue.fills?.length ?? 0,
       },
       proj: $state.snapshot(app.proj) as project.Project,
     }
@@ -507,26 +566,36 @@
     if (mainMetric === 'diff') mainMetric = 'level'
   }
 
-  function setMainSpeakerIndex(index: number) {
+  function setMainTargetValue(val: string) {
+    const parsed = parseMainTargetValue(val)
     const curCount = displayProj?.venue.speakers.length ?? 0
-    const nextIdx = sanitizeSpeakerIndex(index, curCount, activeMainBaseline?.meta.speakerCount)
-    mainSpeakerIndex = nextIdx
-    const nextMetric = sanitizeMainMetric(mainMetric, nextIdx, activeMainBaseline !== null)
+    const curFillCount = displayProj?.venue.fills?.length ?? 0
+    const nextTarget = sanitizeMainTarget(
+      parsed,
+      curCount,
+      curFillCount,
+      activeMainBaseline?.meta.speakerCount,
+      activeMainBaseline?.meta.fillCount,
+    )
+    mainTarget = nextTarget
+    const nextMetric = sanitizeMainMetricForTarget(mainMetric, nextTarget, activeMainBaseline !== null)
     if (nextMetric !== mainMetric) mainMetric = nextMetric
   }
 
   function setMainMetric(metric: MainMetric) {
-    mainMetric = sanitizeMainMetric(metric, mainSpeakerIndex, activeMainBaseline !== null)
+    mainMetric = sanitizeMainMetricForTarget(metric, mainTarget, activeMainBaseline !== null)
   }
 
   const mainGrid = $derived(
-    preset ? mainHeatmapGridSize(preset.widthM, preset.depthM, mainSpeakerIndex, mainSignal) : { cols: 17, rows: 17 },
+    preset ? mainHeatmapGridSize(preset.widthM, preset.depthM, mainReqFields.speakerIndex, mainSignal) : { cols: 17, rows: 17 },
   )
   const mainReq = $derived<render.MainHeatmapRequest>({
     hz: mainHz,
     cols: mainGrid.cols,
     rows: mainGrid.rows,
-    speakerIndex: mainSpeakerIndex,
+    speakerIndex: mainReqFields.speakerIndex,
+    target: mainReqFields.target || undefined,
+    fillIndex: mainReqFields.fillIndex,
     signal: mainSignal,
   })
   const mainReqKey = $derived.by(() => {
@@ -550,11 +619,20 @@
     mainOn && mainSeatReqKey ? JSON.stringify([mainSeatReqKey, mainSeatBaselineReqKey]) : '',
   )
   const mainFringeNote = $derived(
-    preset ? mainFringeResolutionNote(mainSpeakerIndex, mainSignal, preset.widthM, preset.depthM, mainGrid.cols, mainGrid.rows) : '',
+    preset && !isSingleTargetSelection(mainTarget)
+      ? mainFringeResolutionNote(mainReqFields.speakerIndex, mainSignal, preset.widthM, preset.depthM, mainGrid.cols, mainGrid.rows)
+      : '',
   )
-  const mainInterfNote = $derived(
-    mainInterferenceNote(mainMetric, mainSignal, mainSpeakerIndex, displayProj?.venue.speakers.length ?? 0),
-  )
+  const mainInterfNote = $derived.by(() => {
+    if (isSingleTargetSelection(mainTarget)) return ''
+    const totalCount =
+      mainTarget.kind === 'main'
+        ? (displayProj?.venue.speakers.length ?? 0)
+        : mainTarget.kind === 'fill'
+          ? (displayProj?.venue.fills?.length ?? 0)
+          : (displayProj?.venue.speakers.length ?? 0) + (displayProj?.venue.fills?.length ?? 0)
+    return mainInterferenceNote(mainMetric, mainSignal, mainReqFields.speakerIndex, totalCount)
+  })
 
   type MainReqArgs = {
     displayKey: string
@@ -840,8 +918,9 @@
   const sideMaxZ = $derived.by(() => {
     const ceil = app.proj?.reverb.ceilingHeightM ?? 0
     const spkMax = Math.max(10, ...(app.proj?.venue.speakers.map((s) => s.z + 2) ?? [10]))
+    const fillMax = Math.max(0, ...(app.proj?.venue.fills?.map((f) => f.z + 2) ?? [0]))
     const lisMax = (app.proj?.listener.z ?? 1.2) + 2
-    return Math.max(ceil > 0 ? ceil + 2 : 0, spkMax, lisMax, 8)
+    return Math.max(ceil > 0 ? ceil + 2 : 0, spkMax, fillMax, lisMax, 8)
   })
   const sideView = $derived.by(() => {
     const d = preset?.depthM ?? 70
@@ -858,17 +937,22 @@
     | { kind: 'speaker'; index: number }
     | { kind: 'speakerAim'; index: number }
     | { kind: 'sub'; index: number }
+    | { kind: 'fill'; index: number }
     | { kind: 'yaw' }
     | { kind: 'sideListener' }
     | { kind: 'sideSpeaker'; indices: number[] }
+    | { kind: 'sideFill'; indices: number[] }
   let drag = $state<Target | null>(null)
   let dragPointerId: number | null = null
   let dragShift: Point2D = { x: 0, y: 0 }
   let subDragOffset = $state<SubDragOffset | null>(null)
   let subDragCrowded = $state(false)
+  let fillDragOffset = $state<SubDragOffset | null>(null)
+  let fillDragCrowded = $state(false)
   let tip = $state('')
   const sideCeil = $derived(displayProj && displayProj.reverb.ceilingHeightM > 0 ? displayProj.reverb.ceilingHeightM : 40)
   const sideSpeakerGroups = $derived(displayProj ? groupSideSpeakers(displayProj.venue.speakers) : [])
+  const sideFillGroups = $derived(displayProj?.venue.fills ? groupSideFills(displayProj.venue.fills) : [])
   const paDetailed = $derived(isLineArrayDetailed(displayProj?.spatial.paDirectivity))
   const paDetailedSingleHorn = $derived(paDetailed && isLineArraySingleHorn(displayProj?.spatial))
   let focusedSideSpeakerId = $state('')
@@ -912,6 +996,25 @@
   const subLayouts = $derived(
     app.proj ? computeSubHandleLayouts(app.proj.venue.subs, app.proj.venue.speakers, unit, subBounds) : [],
   )
+  const fillLayouts = $derived(
+    app.proj?.venue.fills
+      ? computeFillHandleLayouts(app.proj.venue.fills, app.proj.venue.speakers, app.proj.venue.subs, unit, subBounds)
+      : [],
+  )
+
+  function displayFill(i: number) {
+    const base = fillLayouts[i]
+    if (!base) return null
+    if (drag?.kind === 'fill' && drag.index === i && fillDragOffset) {
+      return {
+        ...base,
+        crowded: fillDragCrowded,
+        hx: base.x + fillDragOffset.displayDx,
+        hy: base.y + fillDragOffset.displayDy,
+      }
+    }
+    return base
+  }
 
   function displaySub(i: number) {
     const base = subLayouts[i]
@@ -943,16 +1046,23 @@
     app.proj.listener.y = clamp(snap(y), 0, preset.depthM)
   }
 
-  function movePA(kind: 'speaker' | 'sub', i: number, x: number, y: number) {
+  function movePA(kind: 'speaker' | 'sub' | 'fill', i: number, x: number, y: number) {
     if (!app.proj || !preset) return
-    const s = kind === 'speaker' ? app.proj.venue.speakers[i] : app.proj.venue.subs[i]
+    const list =
+      kind === 'speaker'
+        ? app.proj.venue.speakers
+        : kind === 'sub'
+          ? app.proj.venue.subs
+          : (app.proj.venue.fills ?? [])
+    const s = list[i]
+    if (!s) return
     s.x = clamp(snap(x), -preset.widthM / 2, preset.widthM / 2)
     s.y = clamp(snap(y), -STAGE_DEPTH, preset.depthM)
   }
 
   function start(e: PointerEvent, target: Target) {
     if (dragPointerId !== null) return
-    const isSide = target.kind === 'sideListener' || target.kind === 'sideSpeaker'
+    const isSide = target.kind === 'sideListener' || target.kind === 'sideSpeaker' || target.kind === 'sideFill'
     const targetSvg = isSide ? sideSvg : svg
     const captureTarget = isSide ? sideSvg : (e.currentTarget as Element)
     if (!captureTarget) return
@@ -968,6 +1078,8 @@
     if (!captureTarget.isConnected) return
     captureTarget.setPointerCapture(e.pointerId)
     dragShift = shift
+    fillDragOffset = null
+    fillDragCrowded = false
     if (target.kind === 'sub' && app.proj && svg) {
       const s = app.proj.venue.subs[target.index]
       const layout = subLayouts[target.index]
@@ -978,6 +1090,16 @@
       } else {
         subDragOffset = null
         subDragCrowded = false
+      }
+    } else if (target.kind === 'fill' && app.proj?.venue.fills && svg) {
+      subDragOffset = null
+      subDragCrowded = false
+      const f = app.proj.venue.fills[target.index]
+      const layout = fillLayouts[target.index]
+      if (f) {
+        const pt = applyDragShift(toWorld(svg, e), shift)
+        fillDragOffset = startSubDragOffset(f, pt, layout ? { x: layout.hx, y: layout.hy } : undefined)
+        fillDragCrowded = layout?.crowded ?? false
       }
     } else {
       subDragOffset = null
@@ -1005,6 +1127,18 @@
       } else {
         movePA('sub', drag.index, x, y)
       }
+    } else if (drag.kind === 'fill') {
+      if (!app.proj.venue.fills?.[drag.index]) return
+      if (fillDragOffset) {
+        if (!fillDragOffset.moved && Math.hypot(x - fillDragOffset.startPointerX, y - fillDragOffset.startPointerY) < unit * 0.08) {
+          return
+        }
+        fillDragOffset.moved = true
+        const pos = applySubDragPosition({ x, y }, fillDragOffset)
+        movePA('fill', drag.index, pos.x, pos.y)
+      } else {
+        movePA('fill', drag.index, x, y)
+      }
     } else if (drag.kind === 'speakerAim') {
       const s = app.proj.venue.speakers[drag.index]
       // speaker forward is (-sin yaw, cos yaw)
@@ -1030,6 +1164,12 @@
         const s = app.proj.venue.speakers[idx]
         if (s) s.z = nextZ
       }
+    } else if (drag.kind === 'sideFill' && app.proj.venue.fills) {
+      const nextZ = Number(clamp(snap(z, Z_SNAP), 0, sideCeil).toFixed(1))
+      for (const idx of drag.indices) {
+        const f = app.proj.venue.fills[idx]
+        if (f) f.z = nextZ
+      }
     }
   }
 
@@ -1040,6 +1180,8 @@
     dragShift = { x: 0, y: 0 }
     subDragOffset = null
     subDragCrowded = false
+    fillDragOffset = null
+    fillDragCrowded = false
   }
 
   function key(e: KeyboardEvent, target: Target) {
@@ -1056,12 +1198,34 @@
       }
       return
     }
+    if (target.kind === 'sideFill' && app.proj.venue.fills) {
+      const first = app.proj.venue.fills[target.indices[0]]
+      if (!first) return
+      const nextZ = stepFillSideZ(first.z, e.key, e.shiftKey, sideCeil, Z_SNAP)
+      if (nextZ === null) return
+      e.preventDefault()
+      for (const idx of target.indices) {
+        const f = app.proj.venue.fills[idx]
+        if (f) f.z = nextZ
+      }
+      return
+    }
     if (target.kind === 'sideListener') {
       const next = stepSideListener(app.proj.listener.y, app.proj.listener.z, e.key, e.shiftKey, preset?.depthM ?? 70, sideCeil, SNAP, Z_SNAP)
       if (!next) return
       e.preventDefault()
       app.proj.listener.y = next.y
       app.proj.listener.z = next.z
+      return
+    }
+    if (target.kind === 'fill' && app.proj.venue.fills) {
+      const f = app.proj.venue.fills[target.index]
+      if (!f) return
+      const next = stepFillTop(f.x, f.y, e.key, e.shiftKey, preset?.widthM ?? 80, preset?.depthM ?? 70, SNAP)
+      if (!next) return
+      e.preventDefault()
+      f.x = next.x
+      f.y = next.y
       return
     }
     const d = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, number[]>)[e.key]
@@ -1124,6 +1288,12 @@
 <section>
   <h2>会場マップ <span class="tip">{tip || 'ドラッグで移動、PAの矢印で向き、下の側面図で高さを調整'}</span></h2>
   {#if app.proj && preset}
+    {#if muteSoloActive}
+      <div class="mute-banner" role="status">
+        <span>{MUTE_SOLO_BANNER_TEXT}</span>
+        <button type="button" class="mute-banner-btn" onclick={() => app.clearMuteAndSolo()}>解除</button>
+      </div>
+    {/if}
     <HeatmapControls
       mode={heatmapMode}
       onModeChange={setHeatmapMode}
@@ -1133,11 +1303,12 @@
       subLoading={heatmapLoading}
       subError={heatmapError}
       subSeatDb={listenerRelDb}
-      speakers={app.proj.venue.speakers}
+      targetOptions={mainTargetOptions}
+      {mainTargetValue}
+      onMainTargetChange={setMainTargetValue}
+      {mainInterfDisabled}
       {mainHz}
       onMainHzChange={(hz) => (mainHz = hz)}
-      {mainSpeakerIndex}
-      onMainSpeakerIndexChange={setMainSpeakerIndex}
       {mainSignal}
       onMainSignalChange={(sig) => (mainSignal = sig)}
       {mainMetric}
@@ -1303,6 +1474,65 @@
             />
             <text x={hx} y={hy} class="spk-label" font-size={unit * (crowded ? 0.95 : 1.0)}>
               {crowded ? numLabel : inv ? 'SUBØ' : 'SUB'}
+            </text>
+          </g>
+        {/each}
+
+        <!-- 補助スピーカー(フロントフィル): 重なり時の引き出し線と実位置の点 -->
+        {#each app.proj.venue.fills ?? [] as f, i (f.id)}
+          {@const layout = displayFill(i)}
+          {#if layout?.crowded}
+            {@const off = !isFillAudible(app.proj.venue, f)}
+            <line
+              x1={f.x}
+              y1={f.y}
+              x2={layout.hx}
+              y2={layout.hy}
+              class="fill-leader"
+              class:off
+              stroke-width={unit * 0.14}
+            />
+            <circle
+              cx={f.x}
+              cy={f.y}
+              r={unit * FILL_DOT_R_UNITS}
+              class="fill-dot"
+              class:off
+              stroke-width={unit * 0.12}
+            />
+          {/if}
+        {/each}
+
+        <!-- 補助スピーカー(フロントフィル): 紫の台形でPA・サブと区別 -->
+        {#each app.proj.venue.fills ?? [] as f, i (f.id)}
+          {@const layout = displayFill(i)}
+          {@const crowded = layout?.crowded ?? false}
+          {@const hx = layout ? layout.hx : f.x}
+          {@const hy = layout ? layout.hy : f.y}
+          {@const hw = unit * (FILL_SHAPE_W_UNITS / 2)}
+          {@const hh = unit * (FILL_SHAPE_H_UNITS / 2)}
+          {@const off = !isFillAudible(app.proj.venue, f)}
+          <g
+            class="fill-spk"
+            class:crowded
+            class:off
+            class:active={drag?.kind === 'fill' && drag.index === i}
+            role="slider"
+            tabindex="0"
+            aria-label={`補助スピーカー ${f.id}`}
+            aria-valuetext={where(f.x, f.y, f.z)}
+            aria-valuenow={f.x}
+            onpointerdown={(e) => start(e, { kind: 'fill', index: i })}
+            onkeydown={(e) => key(e, { kind: 'fill', index: i })}
+            onpointerenter={() =>
+              (tip = `補助 ${f.id}: ${where(f.x, f.y, f.z)} (${f.gainDb >= 0 ? '+' : ''}${f.gainDb.toFixed(1)} dB / ${f.delayMs.toFixed(1)} ms${f.muted ? ' / ミュート' : ''})`)}
+            onpointerleave={() => (tip = '')}
+          >
+            <polygon
+              points={`${hx - hw * 0.72},${hy - hh} ${hx + hw * 0.72},${hy - hh} ${hx + hw},${hy + hh} ${hx - hw},${hy + hh}`}
+            />
+            <text x={hx} y={hy + hh * 0.08} class="spk-label" font-size={unit * (crowded ? 0.85 : 0.9)}>
+              {crowded ? i + 1 : f.id}
             </text>
           </g>
         {/each}
@@ -1484,6 +1714,38 @@
               </g>
             {/each}
 
+            <!-- 補助スピーカー(フロントフィル) 側面図つまみ -->
+            {#each sideFillGroups as g (g.key)}
+              {@const allOff = g.fills.every((f) => !isFillAudible(app.proj!.venue, f))}
+              {@const dr = sideUnit * 0.95}
+              <g
+                class="fill-spk"
+                class:off={allOff}
+                role="slider"
+                tabindex="0"
+                aria-label={`補助スピーカー ${g.names} の高さ`}
+                aria-valuenow={g.z}
+                aria-valuemin="0"
+                aria-valuemax={sideCeil}
+                aria-valuetext={`${g.z.toFixed(1)} m`}
+                onpointerdown={(e) => start(e, { kind: 'sideFill', indices: g.indices })}
+                onkeydown={(e) => key(e, { kind: 'sideFill', indices: g.indices })}
+                onpointerenter={() =>
+                  (tip = g.fills.length === 1
+                    ? `補助 ${g.fills[0].id} 高さ ${g.z.toFixed(1)} m`
+                    : `補助 ${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`)}
+                onpointerleave={() => (tip = '')}
+              >
+                <polygon
+                  points={`${g.y},${-g.z - dr} ${g.y + dr},${-g.z} ${g.y},${-g.z + dr} ${g.y - dr},${-g.z}`}
+                  class="side-fill"
+                />
+                <text x={g.y} y={-g.z + dr + sideUnit * 1.4} class="side-fill-label" font-size={sideUnit * 1.2}>
+                  {g.label}
+                </text>
+              </g>
+            {/each}
+
             <!-- リスナー耳の高さ -->
             <g
               class="listener"
@@ -1634,6 +1896,9 @@
   .inset-meta .inset-reach { display: flex; flex-direction: column; align-items: center; font-size: 9px; color: var(--text); opacity: 0.9; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.25; }
   .inset-meta .inset-reach span { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .suggest-banner { flex-shrink: 0; font-size: 11px; font-weight: 600; color: var(--warn); background: var(--panel-2); border: 1px solid var(--warn); border-radius: 4px; padding: 3px 8px; text-align: center; }
+  .mute-banner { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; font-size: 11px; font-weight: 600; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--panel-2)); border: 1px solid var(--warn); border-radius: 4px; padding: 4px 8px; min-width: 0; }
+  .mute-banner span { min-width: 0; overflow-wrap: anywhere; }
+  .mute-banner-btn { padding: 1px 8px; font-size: 11px; border-color: var(--warn); color: var(--text); flex-shrink: 0; }
   .la-ear-rays { pointer-events: none; }
   .la-ear-ray { stroke: var(--warn); stroke-opacity: 0.55; }
   .la-ear-ray.faint { stroke: var(--muted); stroke-opacity: 0.35; }
@@ -1681,11 +1946,21 @@
   .sub-dot { fill: var(--ok); stroke: var(--bg); pointer-events: none; }
   .sub-dot.inv { fill: var(--warn); }
   .sub-dot.off { opacity: 0.35; }
+  .fill-spk { cursor: grab; }
+  .fill-spk polygon { fill: #c084fc3d; stroke: #c084fc; stroke-width: 0.24; }
+  .fill-spk.crowded polygon { fill: color-mix(in srgb, var(--panel) 78%, #c084fc); }
+  .fill-spk.off { opacity: 0.35; }
+  .fill-leader { stroke: #c084fc; stroke-opacity: 0.72; pointer-events: none; }
+  .fill-leader.off { opacity: 0.35; }
+  .fill-dot { fill: #c084fc; stroke: var(--bg); pointer-events: none; }
+  .fill-dot.off { opacity: 0.35; }
+  .side-fill { fill: #c084fc4d; stroke: #c084fc; stroke-width: 0.2; cursor: ns-resize; }
+  .side-fill-label { fill: #d8b4fe; text-anchor: middle; pointer-events: none; }
   .listener { cursor: grab; fill: var(--warn); }
   .listener .hit { fill: transparent; }
   .aim { stroke: var(--warn); opacity: 0.5; pointer-events: none; }
   .yaw { fill: var(--bg); stroke: var(--warn); stroke-width: 0.3; cursor: grab; }
-  .active, .active rect { cursor: grabbing; }
-  .speaker:focus-visible rect, .speaker:focus-visible circle, .sub:focus-visible rect, .yaw:focus-visible, .spk-handle:focus-visible, .listener:focus-visible .hit, .listener:focus-visible circle { stroke: var(--text); stroke-width: 0.4; outline: none; }
+  .active, .active rect, .active polygon { cursor: grabbing; }
+  .speaker:focus-visible rect, .speaker:focus-visible circle, .sub:focus-visible rect, .fill-spk:focus-visible polygon, .yaw:focus-visible, .spk-handle:focus-visible, .listener:focus-visible .hit, .listener:focus-visible circle { stroke: var(--text); stroke-width: 0.4; outline: none; }
   .listener:focus-visible .hit { fill: #ffffff22; }
 </style>

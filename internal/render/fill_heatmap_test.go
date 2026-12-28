@@ -472,7 +472,7 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 	}
 	p.Venue.Fills = venue.DefaultFrontFillLayout(arena, p.Venue.Speakers)
 
-	// 1. 提案ゲインで実際に 1〜4 kHz 平均パワー差が targetRelDb に一致する
+	// 1. 提案ゲインで実際に 1〜4 kHz 平均パワー差が max(mainDb, centerMainDb) + targetRelDb に一致する
 	sug, err := SuggestFillGain(p, arena, -3.0)
 	if err != nil {
 		t.Fatal(err)
@@ -483,9 +483,32 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 	if got := len(sug.Points); got != len(p.Venue.Fills)*2-1 {
 		t.Fatalf("ref points count=%d, want %d", got, len(p.Venue.Fills)*2-1)
 	}
-	if got := sug.FillZeroDb + sug.GainDb - sug.MainDb; math.Abs(got-(-3.0)) > 1e-9 {
-		t.Fatalf("rel dB=%.12f, want -3.0", got)
+	targetMainDb := math.Max(sug.MainDb, sug.CenterMainDb)
+	if got := (sug.FillZeroDb + sug.GainDb) - targetMainDb; math.Abs(got-(-3.0)) > 1e-9 {
+		t.Fatalf("rel dB vs max(ref,center)=%.12f, want -3.0 (main=%.2f center=%.2f)", got, sug.MainDb, sug.CenterMainDb)
 	}
+	if wantDiff := (sug.FillZeroDb + sug.GainDb) - sug.MainDb; math.Abs(sug.FillMinusMainDb-wantDiff) > 1e-12 {
+		t.Fatalf("FillMinusMainDb=%.12f, want %.12f", sug.FillMinusMainDb, wantDiff)
+	}
+
+	// 1b. 詳細ラインアレイ・開き角 4° のように前方にメインが届きにくい設定では客席中央基準が選ばれる
+	pNarrow := p.Clone()
+	pNarrow.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
+	pNarrow.Spatial.ArraySplayDeg = 4
+	sugNarrow, err := SuggestFillGain(pNarrow, arena, -3.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sugNarrow.CenterMainDb <= sugNarrow.MainDb {
+		t.Fatalf("expected narrow line array centerMainDb (%.2f) > ref mainDb (%.2f)", sugNarrow.CenterMainDb, sugNarrow.MainDb)
+	}
+	if !sugNarrow.Capped {
+		if got := (sugNarrow.FillZeroDb + sugNarrow.GainDb) - sugNarrow.CenterMainDb; math.Abs(got-(-3.0)) > 1e-9 {
+			t.Fatalf("narrow rel dB vs center=%.12f, want -3.0", got)
+		}
+	}
+	t.Logf("arena narrow 4deg: refMain=%.2f centerMain=%.2f gain=%.2f fillMinusMain=%.2f",
+		sugNarrow.MainDb, sugNarrow.CenterMainDb, sugNarrow.GainDb, sugNarrow.FillMinusMainDb)
 
 	// 2. listener・既存の gainDb・ミュート・Solo に依らない
 	p2 := p.Clone()
@@ -565,10 +588,10 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 	}
 }
 
-// TestFillTableVenuesAndDirectivity はアリーナ・ドーム・ホール × omni/line-array-detailed の
+// TestFillTableVenuesAndDirectivity はアリーナ・ドーム・ホール・クラブ × omni/line-array-detailed の
 // 前方(5m・15%)・中央・後方で既定フィル追加前後の帯域レベル(1k/2k/4k/8k)と到達時間差・レベル差を出力する。
 func TestFillTableVenuesAndDirectivity(t *testing.T) {
-	venues := []string{"arena", "dome", "hall"}
+	venues := []string{"arena", "dome", "hall", "club"}
 	modes := []string{spatial.DirectivityOmni, spatial.DirectivityLineArrayDetailed}
 	bands := []float64{1000, 2000, 4000, 8000}
 
@@ -655,8 +678,12 @@ func TestFillTableVenuesAndDirectivity(t *testing.T) {
 				{fmt.Sprintf("後方(%.1fm)", pr.DepthM*0.9), 0, pr.DepthM * 0.9},
 			}
 
-			t.Logf("=== %s (%s) dir=%s fills=%d gain=%.2f dB delay0=%.2f ms (x front=%.2f, mid=%.2f) ===",
-				vid, pr.Name, mode, len(fills), fills[0].GainDb, fills[0].DelayMs, frontX, midX)
+			t.Logf("=== %s (%s) dir=%s fills=%d gain=%.2f dB delay0=%.2f ms (refY=%.1f m, x front=%.2f, mid=%.2f) ===",
+				vid, pr.Name, mode, len(fills), fills[0].GainDb, fills[0].DelayMs, venue.DefaultFrontFillRefPoint(pr, fills[0])[1], frontX, midX)
+			if sug, err := SuggestFillGain(p, pr, DefaultFrontFillTargetRelDb); err == nil {
+				t.Logf("  suggest: refMain=%.2f dB centerMain=%.2f dB gain=%.2f dB F-M(ref)=%+.2f dB capped=%v",
+					sug.MainDb, sug.CenterMainDb, sug.GainDb, sug.FillMinusMainDb, sug.Capped)
+			}
 			for _, s := range seats {
 				mMs, fMs := earliestArrivalMs(s.x, s.y, 1.2, p.Venue.Speakers, fills)
 				mainAvg := meanPowerDb(p, MainTargetMain, s.x, s.y, 1.2)

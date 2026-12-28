@@ -1,6 +1,35 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte'
+  import * as Go from '../../wailsjs/go/main/App'
   import { app } from './store.svelte'
-  import type { project } from '../../wailsjs/go/models'
+  import type { project, render, venue } from '../../wailsjs/go/models'
+  import {
+    FILL_DELAY_MAX,
+    FILL_DELAY_MIN,
+    FILL_GAIN_MAX,
+    FILL_GAIN_MIN,
+    FILL_HORIZ_MAX,
+    FILL_HORIZ_MIN,
+    FILL_LOWCUT_MAX,
+    FILL_LOWCUT_MIN,
+    FILL_STAGE_DEPTH,
+    FILL_TILT_MAX,
+    FILL_TILT_MIN,
+    FILL_VERT_MAX,
+    FILL_VERT_MIN,
+    FILL_YAW_MAX,
+    FILL_YAW_MIN,
+    FILL_Z_MIN,
+    areAllFillsMuted,
+    buildFillSuggestKey,
+    computeFillMinusMainDb,
+    getFillDelayWarnings,
+    getFillLoudWarning,
+    parseAndClampFillField,
+    sanitizeFillInput,
+    sanitizeVenueSolo,
+    type FillNumericField,
+  } from './fills'
 
   const preset = $derived(app.venues.find((v) => v.id === app.proj?.venue.preset))
   const effectiveRT60Sec = $derived.by(() => {
@@ -78,6 +107,148 @@
   const suggestDisabled = $derived(
     !app.proj || app.proj.venue.speakers.length === 0 || (app.proj.spatial.arrayElements ?? 0) <= 1 || app.suggesting,
   )
+
+  // --- 系統ミュート・単独再生・補助スピーカー ---
+  const fills = $derived(app.proj?.venue.fills ?? [])
+  const fillCount = $derived(fills.length)
+  const mainMuted = $derived(Boolean(app.proj?.venue.mainMuted))
+  const subMuted = $derived(Boolean(app.proj?.venue.subMuted))
+  const subEnabled = $derived(app.proj?.sub.enabled === 'on')
+  const allFillsMuted = $derived(areAllFillsMuted(app.proj?.venue))
+  const solo = $derived(sanitizeVenueSolo(app.proj?.venue.solo))
+  const fillMaxZ = $derived(app.proj && app.proj.reverb.ceilingHeightM > 0 ? Math.max(app.proj.reverb.ceilingHeightM, 40) : 40)
+
+  let openFillIds = $state<Record<string, boolean>>({})
+  let fillDelaySugs = $state<Record<string, venue.FillDelaySuggestion | null>>({})
+  let fillGainSug = $state<render.FillGainSuggestion | null>(null)
+  let fillSuggestError = $state('')
+  let fillApplying = $state(false)
+  let fillSuggestTimer = 0
+  let fillSuggestSeq = 0
+
+  const fillSuggestKey = $derived(buildFillSuggestKey(app.proj))
+
+  $effect(() => {
+    const key = fillSuggestKey
+    if (!key) {
+      clearTimeout(fillSuggestTimer)
+      fillSuggestSeq++
+      fillDelaySugs = {}
+      fillGainSug = null
+      fillSuggestError = ''
+      return
+    }
+    clearTimeout(fillSuggestTimer)
+    const mine = ++fillSuggestSeq
+    fillSuggestTimer = window.setTimeout(() => {
+      void fetchFillSuggestions(mine, key)
+    }, 200)
+  })
+
+  onDestroy(() => {
+    clearTimeout(fillSuggestTimer)
+  })
+
+  async function fetchFillSuggestions(mine: number, expectedKey: string) {
+    const p = untrack(() => app.proj)
+    if (!p || (p.venue.fills?.length ?? 0) === 0) return
+    const snap = untrack(() => $state.snapshot(p) as project.Project)
+    if (snap.venue.speakers.length === 0) {
+      if (mine === fillSuggestSeq) {
+        fillDelaySugs = {}
+        fillGainSug = null
+        fillSuggestError = ''
+      }
+      return
+    }
+    try {
+      const [gainRes, delayList] = await Promise.all([
+        Go.SuggestFillGain(snap),
+        Promise.all(snap.venue.fills!.map((f, i) => Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const))),
+      ])
+      if (mine !== fillSuggestSeq || untrack(() => fillSuggestKey) !== expectedKey) return
+      const nextDelays: Record<string, venue.FillDelaySuggestion | null> = {}
+      for (const [id, res] of delayList) nextDelays[id] = res
+      fillDelaySugs = nextDelays
+      fillGainSug = gainRes
+      fillSuggestError = ''
+    } catch (e) {
+      if (mine !== fillSuggestSeq) return
+      fillSuggestError = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  const fillMinusMainDb = $derived(computeFillMinusMainDb(fillGainSug, fills))
+  const fillLoudWarning = $derived(getFillLoudWarning(fillGainSug, fills))
+
+  function toggleFillOpen(id: string) {
+    openFillIds = { ...openFillIds, [id]: !openFillIds[id] }
+  }
+
+  function updateFillNum(f: project.Fill, field: FillNumericField, el: HTMLInputElement) {
+    const next = parseAndClampFillField(field, el.value, {
+      widthM: preset?.widthM ?? 80,
+      depthM: preset?.depthM ?? 70,
+      maxZ: fillMaxZ,
+    })
+    if (next === null) {
+      el.value = String(f[field] ?? 0)
+      return
+    }
+    f[field] = next
+    el.value = String(next)
+  }
+
+  function updateFillInput(f: project.Fill, val: string) {
+    f.input = sanitizeFillInput(val)
+  }
+
+  function removeFill(index: number) {
+    if (!app.proj?.venue.fills) return
+    const removed = app.proj.venue.fills[index]
+    const next = app.proj.venue.fills.filter((_, i) => i !== index)
+    app.proj.venue.fills = next
+    if (next.length === 0 && app.proj.venue.solo === 'fill') {
+      app.proj.venue.solo = ''
+    }
+    if (removed && openFillIds[removed.id]) {
+      const copy = { ...openFillIds }
+      delete copy[removed.id]
+      openFillIds = copy
+    }
+  }
+
+  async function applyAllFillSuggestions() {
+    if (!app.proj || !app.proj.venue.fills || app.proj.venue.fills.length === 0) return
+    if (app.proj.venue.speakers.length === 0) return
+    const snap = $state.snapshot(app.proj) as project.Project
+    const resetSeq = app.layoutResetSeq
+    fillApplying = true
+    fillSuggestError = ''
+    try {
+      const [gainRes, delayList] = await Promise.all([
+        Go.SuggestFillGain(snap),
+        Promise.all(snap.venue.fills!.map((f, i) => Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const))),
+      ])
+      if (!app.proj?.venue.fills || app.layoutResetSeq !== resetSeq) return
+      const delayById = new Map(delayList)
+      const nextDelays: Record<string, venue.FillDelaySuggestion | null> = {}
+      for (const f of app.proj.venue.fills) {
+        const d = delayById.get(f.id)
+        if (d) {
+          f.delayMs = Number(d.delayMs.toFixed(1))
+          nextDelays[f.id] = d
+        }
+        f.gainDb = Number(gainRes.gainDb.toFixed(1))
+      }
+      fillDelaySugs = nextDelays
+      fillGainSug = gainRes
+    } catch (e) {
+      fillSuggestError = e instanceof Error ? e.message : String(e)
+    } finally {
+      fillApplying = false
+    }
+  }
 </script>
 
 <section>
@@ -220,6 +391,301 @@
         {/if}
       {/if}
     </div>
+
+    <h2 class="seat">系統(ミュート / 単独再生)</h2>
+    <div class="bus-grid" role="group" aria-label="系統ごとのミュートと単独再生">
+      <div class="bus-row">
+        <span class="bus-name">メイン</span>
+        <button
+          type="button"
+          class="bus-btn mute"
+          class:active={mainMuted}
+          aria-pressed={mainMuted}
+          aria-label="メインをミュート"
+          onclick={() => app.toggleMainMute()}
+        >ミュート</button>
+        <button
+          type="button"
+          class="bus-btn solo"
+          class:active={solo === 'main'}
+          aria-pressed={solo === 'main'}
+          aria-label="メインを単独再生"
+          onclick={() => app.toggleSolo('main')}
+        >単独</button>
+      </div>
+      <div class="bus-row">
+        <span class="bus-name">サブ{#if !subEnabled}<span class="bus-off">(オフ)</span>{/if}</span>
+        <button
+          type="button"
+          class="bus-btn mute"
+          class:active={subMuted}
+          aria-pressed={subMuted}
+          aria-label="サブをミュート"
+          onclick={() => app.toggleSubMute()}
+        >ミュート</button>
+        <button
+          type="button"
+          class="bus-btn solo"
+          class:active={solo === 'sub'}
+          aria-pressed={solo === 'sub'}
+          aria-label="サブを単独再生"
+          onclick={() => app.toggleSolo('sub')}
+        >単独</button>
+      </div>
+      <div class="bus-row">
+        <span class="bus-name">補助{#if fillCount === 0}<span class="bus-off">(なし)</span>{/if}</span>
+        <button
+          type="button"
+          class="bus-btn mute"
+          class:active={allFillsMuted}
+          aria-pressed={allFillsMuted}
+          disabled={fillCount === 0 && !allFillsMuted}
+          aria-label="補助スピーカーをすべてミュート"
+          onclick={() => app.toggleAllFillsMute()}
+        >ミュート</button>
+        <button
+          type="button"
+          class="bus-btn solo"
+          class:active={solo === 'fill'}
+          aria-pressed={solo === 'fill'}
+          disabled={fillCount === 0 && solo !== 'fill'}
+          aria-label="補助スピーカーを単独再生"
+          onclick={() => app.toggleSolo('fill')}
+        >単独</button>
+      </div>
+    </div>
+
+    <h2 class="seat">補助スピーカー</h2>
+    {#if fillCount === 0}
+      <button type="button" class="suggest-btn" onclick={() => app.addDefaultFrontFills()}>
+        フロントフィルを追加
+      </button>
+    {:else}
+      <div class="fill-section">
+        <div class="fill-actions">
+          <button
+            type="button"
+            class="fill-action-btn"
+            disabled={fillApplying || app.proj.venue.speakers.length === 0}
+            onclick={() => applyAllFillSuggestions()}
+          >
+            {fillApplying ? '計算中…' : '遅延と音量を提案どおりに直す'}
+          </button>
+          <button
+            type="button"
+            class="danger fill-del-all"
+            onclick={() => app.clearAllFills()}
+          >
+            全部削除
+          </button>
+        </div>
+
+        {#if fillLoudWarning}
+          <div class="fill-warn" role="status">
+            {fillLoudWarning}{#if fillMinusMainDb !== null}（代表席 フィル−メイン {fmtSigned(fillMinusMainDb)} dB）{/if}
+          </div>
+        {/if}
+        {#if fillSuggestError}
+          <div class="suggest-err" role="alert">{fillSuggestError}</div>
+        {/if}
+
+        <div class="fill-list">
+          {#each fills as f, i (f.id)}
+            {@const isOpen = Boolean(openFillIds[f.id])}
+            {@const dWarnings = getFillDelayWarnings(f.delayMs, fillDelaySugs[f.id])}
+            <div class="fill-card" class:muted-card={Boolean(f.muted)}>
+              <button
+                type="button"
+                class="fill-fold"
+                aria-expanded={isOpen}
+                aria-label={`${f.id} の設定を${isOpen ? '閉じる' : '開く'}`}
+                onclick={() => toggleFillOpen(f.id)}
+              >
+                <span class="fill-fold-title">
+                  {isOpen ? '▾' : '▸'} <strong>{f.id}</strong>
+                  {#if dWarnings.length > 0}<span class="fill-warn-dot" title={dWarnings[0].message}>⚠</span>{/if}
+                  {#if f.muted}<span class="fill-badge">ミュート</span>{/if}
+                </span>
+                <span class="meta-inline">{fmtSigned(f.gainDb)} dB / {f.delayMs.toFixed(1)} ms</span>
+              </button>
+
+              {#if isOpen}
+                <div class="fill-body">
+                  {#each dWarnings as w (w.kind)}
+                    <div class="fill-warn" role="status">{w.message}</div>
+                  {/each}
+
+                  <div class="fill-grid-3">
+                    <label>
+                      <span>横 x (m)</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={-(preset?.widthM ?? 80) / 2}
+                        max={(preset?.widthM ?? 80) / 2}
+                        value={f.x}
+                        onchange={(e) => updateFillNum(f, 'x', e.currentTarget)}
+                        aria-label={`${f.id} の横位置 x`}
+                      />
+                    </label>
+                    <label>
+                      <span>奥 y (m)</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={-FILL_STAGE_DEPTH}
+                        max={preset?.depthM ?? 70}
+                        value={f.y}
+                        onchange={(e) => updateFillNum(f, 'y', e.currentTarget)}
+                        aria-label={`${f.id} の奥位置 y`}
+                      />
+                    </label>
+                    <label>
+                      <span>高さ z (m)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={FILL_Z_MIN}
+                        max={fillMaxZ}
+                        value={f.z}
+                        onchange={(e) => updateFillNum(f, 'z', e.currentTarget)}
+                        aria-label={`${f.id} の高さ z`}
+                      />
+                    </label>
+                  </div>
+
+                  <div class="fill-grid-3">
+                    <label>
+                      <span>向き°</span>
+                      <input
+                        type="number"
+                        step="5"
+                        min={FILL_YAW_MIN}
+                        max={FILL_YAW_MAX}
+                        value={f.aimYawDeg ?? 0}
+                        onchange={(e) => updateFillNum(f, 'aimYawDeg', e.currentTarget)}
+                        aria-label={`${f.id} の水平の向き`}
+                      />
+                    </label>
+                    <label>
+                      <span>傾き°</span>
+                      <input
+                        type="number"
+                        step="1"
+                        min={FILL_TILT_MIN}
+                        max={FILL_TILT_MAX}
+                        value={f.aimTiltDeg ?? 0}
+                        onchange={(e) => updateFillNum(f, 'aimTiltDeg', e.currentTarget)}
+                        aria-label={`${f.id} の上下の傾き`}
+                      />
+                    </label>
+                    <label>
+                      <span>入力</span>
+                      <select
+                        value={sanitizeFillInput(f.input)}
+                        onchange={(e) => updateFillInput(f, e.currentTarget.value)}
+                        aria-label={`${f.id} の入力チャンネル`}
+                      >
+                        <option value="mono">左右の合計</option>
+                        <option value="left">左</option>
+                        <option value="right">右</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="fill-grid-3">
+                    <label>
+                      <span>音量 (dB)</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={FILL_GAIN_MIN}
+                        max={FILL_GAIN_MAX}
+                        value={f.gainDb}
+                        onchange={(e) => updateFillNum(f, 'gainDb', e.currentTarget)}
+                        aria-label={`${f.id} の音量`}
+                      />
+                    </label>
+                    <label>
+                      <span>遅延 (ms)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={FILL_DELAY_MIN}
+                        max={FILL_DELAY_MAX}
+                        value={f.delayMs}
+                        onchange={(e) => updateFillNum(f, 'delayMs', e.currentTarget)}
+                        aria-label={`${f.id} の遅延`}
+                      />
+                    </label>
+                    <label>
+                      <span>低域カット (Hz)</span>
+                      <input
+                        type="number"
+                        step="10"
+                        min={FILL_LOWCUT_MIN}
+                        max={FILL_LOWCUT_MAX}
+                        value={f.lowCutHz}
+                        onchange={(e) => updateFillNum(f, 'lowCutHz', e.currentTarget)}
+                        aria-label={`${f.id} の低域カット周波数`}
+                      />
+                    </label>
+                  </div>
+
+                  <div class="fill-grid-2">
+                    <label>
+                      <span>水平の開き°</span>
+                      <input
+                        type="number"
+                        step="5"
+                        min={FILL_HORIZ_MIN}
+                        max={FILL_HORIZ_MAX}
+                        value={f.horizDeg}
+                        onchange={(e) => updateFillNum(f, 'horizDeg', e.currentTarget)}
+                        aria-label={`${f.id} の水平の開き角`}
+                      />
+                    </label>
+                    <label>
+                      <span>垂直の開き°</span>
+                      <input
+                        type="number"
+                        step="5"
+                        min={FILL_VERT_MIN}
+                        max={FILL_VERT_MAX}
+                        value={f.vertDeg}
+                        onchange={(e) => updateFillNum(f, 'vertDeg', e.currentTarget)}
+                        aria-label={`${f.id} の垂直の開き角`}
+                      />
+                    </label>
+                  </div>
+
+                  <div class="fill-card-actions">
+                    <button
+                      type="button"
+                      class="bus-btn mute"
+                      class:active={Boolean(f.muted)}
+                      aria-pressed={Boolean(f.muted)}
+                      aria-label={`${f.id} をミュート`}
+                      onclick={() => (f.muted = !f.muted)}
+                    >
+                      ミュート
+                    </button>
+                    <button
+                      type="button"
+                      class="danger"
+                      aria-label={`${f.id} を削除`}
+                      onclick={() => removeFill(i)}
+                    >
+                      削除
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
   {/if}
 </section>
 
@@ -249,4 +715,31 @@
   .suggest-table th { color: var(--muted); font-weight: 500; font-size: 10px; }
   .suggest-actions { display: flex; gap: 6px; }
   .suggest-actions button { flex: 1; font-size: 11px; padding: 4px 6px; }
+  .bus-grid { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .bus-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; }
+  .bus-name { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bus-off { color: var(--muted); font-size: 10px; margin-left: 3px; }
+  .bus-btn { padding: 2px 7px; font-size: 11px; white-space: nowrap; }
+  .bus-btn.mute.active { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, var(--bg)); }
+  .bus-btn.solo.active { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
+  .fill-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .fill-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+  .fill-action-btn { flex: 1 1 auto; font-size: 11px; padding: 4px 6px; white-space: normal; line-height: 1.25; }
+  .fill-del-all { font-size: 11px; padding: 4px 8px; white-space: nowrap; }
+  .fill-warn { font-size: 10.5px; line-height: 1.35; padding: 4px 7px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--bg)); color: var(--warn); overflow-wrap: anywhere; }
+  .fill-list { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .fill-card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; min-width: 0; }
+  .fill-card.muted-card { opacity: 0.72; }
+  .fill-fold { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; background: none; border: none; border-radius: 5px; padding: 5px 7px; font-size: 11.5px; text-align: left; min-width: 0; }
+  .fill-fold:hover { background: color-mix(in srgb, var(--panel) 50%, var(--panel-2)); }
+  .fill-fold-title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .fill-warn-dot { color: var(--warn); font-size: 11px; }
+  .fill-badge { font-size: 9.5px; color: var(--danger); border: 1px solid var(--danger); border-radius: 999px; padding: 0 4px; white-space: nowrap; }
+  .fill-body { border-top: 1px solid var(--line); padding: 6px 7px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .fill-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; min-width: 0; }
+  .fill-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; min-width: 0; }
+  .fill-grid-3 label, .fill-grid-2 label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--muted); min-width: 0; }
+  .fill-grid-3 input, .fill-grid-3 select, .fill-grid-2 input { width: 100%; min-width: 0; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .fill-card-actions { display: flex; justify-content: flex-end; gap: 5px; }
+  .fill-card-actions button { font-size: 11px; padding: 2px 8px; }
 </style>

@@ -4,6 +4,7 @@ import { EventsOn, OnFileDrop } from '../../wailsjs/runtime/runtime'
 import type { main, params, project, render, venue } from '../../wailsjs/go/models'
 import { player } from './player.svelte'
 import { parseBandSeries, type BandSeries } from './spectrum'
+import { clearAllMuteAndSolo, areAllFillsMuted, toggleVenueSolo } from './fills'
 import type { HeatmapMode } from './mainHeatmap'
 import {
   consumeAppliedBaselineHandoff,
@@ -53,6 +54,8 @@ class AppState {
   suggestNotice = $state('')
   /** 提案適用時に VenueMap へ変更前の配置を比較元として引き渡す */
   appliedBaseline = $state<AppliedBaselineHandoff | null>(null)
+  /** フロントフィル追加時に、比較元が未設定なら追加前を比較元として引き渡す */
+  pendingFillBaseline = $state<AppliedBaselineHandoff | null>(null)
   /** 提案プレビュー開始前の表示状態(VenueMap の作り直しを跨いで保持する) */
   suggestViewSnapshot: SuggestViewSnapshot | null = null
   toast = $state('')
@@ -63,6 +66,7 @@ class AppState {
   private origSeq = 0
   private suggestSeq = 0
   private appliedBaselineSeq = 0
+  private fillBaselineSeq = 0
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -207,6 +211,7 @@ class AppState {
 
   async newProject() {
     this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
+    this.pendingFillBaseline = null
     this.proj = await Go.NewProject()
     this.infos = {}
     this.peaks = {}
@@ -229,6 +234,7 @@ class AppState {
         }
       }
       this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
+      this.pendingFillBaseline = null
       this.proj = p
       this.infos = infos
       this.peaks = {}
@@ -260,11 +266,80 @@ class AppState {
     if (!this.proj) return
     try {
       this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
+      this.pendingFillBaseline = null
       this.proj = await Go.ApplyVenue(this.proj, id)
       this.layoutResetSeq++
     } catch (e) {
       this.fail(e)
     }
+  }
+
+  // --- 補助スピーカー(フロントフィル)・ミュート/単独再生 ---
+
+  async addDefaultFrontFills() {
+    if (!this.proj) return
+    const beforeProj = $state.snapshot(this.proj) as project.Project
+    const resetSeq = this.layoutResetSeq
+    try {
+      const next = await Go.AddDefaultFrontFills(beforeProj)
+      if (!this.proj || this.layoutResetSeq !== resetSeq) return
+      // 既存の比較元がなければ追加前を比較元にする(VenueMap 側で判定)
+      this.pendingFillBaseline = {
+        seq: ++this.fillBaselineSeq,
+        proj: beforeProj,
+        presetId: beforeProj.venue.preset,
+        resetSeq,
+      }
+      this.proj = next
+    } catch (e) {
+      this.fail(e)
+    }
+  }
+
+  consumePendingFillBaseline(): AppliedBaselineHandoff | null {
+    const cur = this.pendingFillBaseline
+    if (!cur) return null
+    this.pendingFillBaseline = null
+    if (cur.resetSeq !== this.layoutResetSeq) return null
+    return cur
+  }
+
+  clearAllFills() {
+    if (!this.proj) return
+    this.proj.venue.fills = []
+    if (this.proj.venue.solo === 'fill') this.proj.venue.solo = ''
+  }
+
+  clearMuteAndSolo() {
+    if (!this.proj) return
+    const cleared = clearAllMuteAndSolo(this.proj.venue)
+    this.proj.venue.mainMuted = cleared.mainMuted
+    this.proj.venue.subMuted = cleared.subMuted
+    this.proj.venue.solo = cleared.solo
+    this.proj.venue.fills = cleared.fills
+  }
+
+  toggleMainMute() {
+    if (!this.proj) return
+    this.proj.venue.mainMuted = !this.proj.venue.mainMuted
+  }
+
+  toggleSubMute() {
+    if (!this.proj) return
+    this.proj.venue.subMuted = !this.proj.venue.subMuted
+  }
+
+  toggleAllFillsMute() {
+    if (!this.proj) return
+    const fills = this.proj.venue.fills ?? []
+    if (fills.length === 0) return
+    const nextMuted = !areAllFillsMuted(this.proj.venue)
+    for (const f of fills) f.muted = nextMuted
+  }
+
+  toggleSolo(target: 'main' | 'sub' | 'fill') {
+    if (!this.proj) return
+    this.proj.venue.solo = toggleVenueSolo(this.proj.venue.solo, target)
   }
 
   // --- ラインアレイ角度提案 ---

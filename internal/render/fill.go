@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// defaultFrontFillTargetRelDb は DefaultFrontFills で使うフィルの目標レベル差(dB、メイン比)。
-	defaultFrontFillTargetRelDb = -3.0
+	// DefaultFrontFillTargetRelDb は DefaultFrontFills・音量提案で使うフィルの目標レベル差(dB、基準メイン比)。
+	DefaultFrontFillTargetRelDb = -3.0
 	// defaultFrontFillFallbackGainDb はメインが空などで音量提案できないときの予備ゲイン(dB)。
 	defaultFrontFillFallbackGainDb = -6.0
 )
@@ -23,17 +23,19 @@ var fillGainBandsHz = []float64{1000, 1250, 1600, 2000, 2500, 3150, 4000}
 
 // FillGainSuggestion はフィルの共通ゲイン提案の結果。
 type FillGainSuggestion struct {
-	GainDb      float64      `json:"gainDb"`      // 提案する共通 gainDb (-40..12)
-	RawGainDb   float64      `json:"rawGainDb"`   // クランプ前のゲイン(dB)
-	Capped      bool         `json:"capped"`      // 範囲外で丸めたか
-	TargetRelDb float64      `json:"targetRelDb"` // 指定された目標レベル差(dB)
-	MainDb      float64      `json:"mainDb"`      // 代表席・1〜4kHz平均のメイン合計(dB)
-	FillZeroDb  float64      `json:"fillZeroDb"`  // gainDb=0 時のフィル合計(dB)
-	Points      [][3]float64 `json:"points"`      // 計算に使った代表席
-	BandsHz     []float64    `json:"bandsHz"`     // 計算に使った 1/3 オクターブ中心周波数
+	GainDb          float64      `json:"gainDb"`          // 提案する共通 gainDb (-40..12)
+	RawGainDb       float64      `json:"rawGainDb"`       // クランプ前のゲイン(dB)
+	Capped          bool         `json:"capped"`          // 範囲外で丸めたか
+	TargetRelDb     float64      `json:"targetRelDb"`     // 指定された目標レベル差(dB)
+	MainDb          float64      `json:"mainDb"`          // 代表席・1〜4kHz平均のメイン合計(dB)
+	CenterMainDb    float64      `json:"centerMainDb"`    // 客席中央・1〜4kHz平均のメイン全台合計(dB)
+	FillZeroDb      float64      `json:"fillZeroDb"`      // gainDb=0 時のフィル合計(dB)
+	FillMinusMainDb float64      `json:"fillMinusMainDb"` // 代表席でのフィルとメインの差(dB、提案ゲイン適用後)
+	Points          [][3]float64 `json:"points"`          // 計算に使った代表席
+	BandsHz         []float64    `json:"bandsHz"`         // 計算に使った 1/3 オクターブ中心周波数
 }
 
-// fillGainRefPoints は代表席(各フィルの正面と隣接フィル間の中央線、奥行きは前方 15%、高さ 1.2 m)を返す。
+// fillGainRefPoints は代表席(各フィルの正面と隣接フィル間の中央線、奥行きは 5 m と前方 15% の小さいほう、高さ 1.2 m)を返す。
 func fillGainRefPoints(pr venue.Preset, fills []project.Fill) [][3]float64 {
 	if len(fills) == 0 {
 		return nil
@@ -61,10 +63,11 @@ func fillGainRefPoints(pr venue.Preset, fills []project.Fill) [][3]float64 {
 }
 
 // SuggestFillGain は全フィルに共通のゲイン(dB)を提案する。
-// 代表席(フィル間の中央線と各フィルの正面、奥行きは客席の前方 15%、耳の高さ 1.2 m)で、
-// 1〜4 kHz の 1/3 オクターブ帯域の平均パワーについて、フィルの合計がメインの合計より
-// targetRelDb だけ違うように決める(計算は main_heatmap.go と同じ spatial.DirectBandModel /
-// uncorrelated 規則、LR4・遅延・入力重み込み)。範囲外(-40..12 dB)は丸めて Capped=true を返す。
+// 代表席(フィル間の中央線と各フィルの正面、奥行きは 5 m と客席の前方 15% の小さいほう、耳の高さ 1.2 m)で、
+// 1〜4 kHz の 1/3 オクターブ帯域の平均パワーについて、フィルの合計が
+// 「代表席でのメインの合計 + targetRelDb」と「客席中央でのメイン全台の合計 + targetRelDb」の大きいほうに
+// なるように決める(計算は main_heatmap.go と同じ spatial.DirectBandModel / uncorrelated 規則、
+// LR4・遅延・入力重み込み)。範囲外(-40..12 dB)は丸めて Capped=true を返す。
 // 結果はリスナー位置(p.Listener)やミュート・Solo に依らない。
 func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (FillGainSuggestion, error) {
 	p = p.Clone()
@@ -80,12 +83,13 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 	}
 
 	pts := fillGainRefPoints(pr, p.Venue.Fills)
+	centerPt := [3]float64{0, pr.DepthM * 0.5, 1.2}
 	pZero := p.Clone()
 	for i := range pZero.Venue.Fills {
 		pZero.Venue.Fills[i].GainDb = 0
 	}
 
-	sumMain, sumFill0 := 0.0, 0.0
+	sumMain, sumFill0, sumCenterMain := 0.0, 0.0, 0.0
 	for _, hz := range fillGainBandsHz {
 		_, mainCtx, err := prepareMainHeatmapWithPreset(p, pr, MainHeatmapRequest{
 			Hz:           hz,
@@ -117,11 +121,16 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 				sumFill0 += pf
 			}
 		}
+		pc, _ := mainCtx.evalPointPowers(centerPt[0], centerPt[1], centerPt[2], &mainBufs)
+		if isFinite(pc) && pc > 0 {
+			sumCenterMain += pc
+		}
 	}
 
 	denom := float64(len(pts) * len(fillGainBandsHz))
 	meanMain := sumMain / denom
 	meanFill0 := sumFill0 / denom
+	meanCenterMain := sumCenterMain / float64(len(fillGainBandsHz))
 	if meanMain <= 0 || !isFinite(meanMain) {
 		return FillGainSuggestion{}, fmt.Errorf("render: main power is zero at fill reference points")
 	}
@@ -130,15 +139,21 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 	}
 
 	mainDb := 10 * math.Log10(meanMain)
+	centerMainDb := mainDb
+	if meanCenterMain > 0 && isFinite(meanCenterMain) {
+		centerMainDb = 10 * math.Log10(meanCenterMain)
+	}
+	targetMainDb := math.Max(mainDb, centerMainDb)
 	fillZeroDb := 10 * math.Log10(meanFill0)
-	rawDb := targetRelDb - (fillZeroDb - mainDb)
+	rawDb := (targetMainDb + targetRelDb) - fillZeroDb
 	out := FillGainSuggestion{
-		RawGainDb:   rawDb,
-		TargetRelDb: targetRelDb,
-		MainDb:      mainDb,
-		FillZeroDb:  fillZeroDb,
-		Points:      pts,
-		BandsHz:     append([]float64(nil), fillGainBandsHz...),
+		RawGainDb:    rawDb,
+		TargetRelDb:  targetRelDb,
+		MainDb:       mainDb,
+		CenterMainDb: centerMainDb,
+		FillZeroDb:   fillZeroDb,
+		Points:       pts,
+		BandsHz:      append([]float64(nil), fillGainBandsHz...),
 	}
 	switch {
 	case rawDb < project.FillGainMinDb:
@@ -150,6 +165,7 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 	default:
 		out.GainDb = rawDb
 	}
+	out.FillMinusMainDb = (fillZeroDb + out.GainDb) - mainDb
 	return out, nil
 }
 
@@ -166,7 +182,7 @@ func DefaultFrontFills(p project.Project, pr venue.Preset) []project.Fill {
 	}
 	fills := venue.DefaultFrontFillLayout(pr, tmp.Venue.Speakers)
 	tmp.Venue.Fills = fills
-	if sug, err := SuggestFillGain(tmp, pr, defaultFrontFillTargetRelDb); err == nil {
+	if sug, err := SuggestFillGain(tmp, pr, DefaultFrontFillTargetRelDb); err == nil {
 		for i := range fills {
 			fills[i].GainDb = sug.GainDb
 		}
