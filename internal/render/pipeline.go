@@ -300,16 +300,9 @@ func (e *Engine) renderTo(ctx context.Context, p project.Project, prog Progress,
 	if err != nil {
 		return nil, err
 	}
-	// 残響は直接音より先に届かない: 最初に届く音(いちばん近いメインスピーカーの直接音)から残響が始まる。
+	// 残響は直接音より先に届かない: 鳴っている系統で最初に届く直接音から残響が始まる。
 	// プリディレイはそこからの遅れになる
-	revDelay := firstArrivalSamples(p)
-	tailLen := revDelay + len(ir[0])
-	if useEarly {
-		tailLen = max(tailLen, earlyMaxTail(pp))
-	}
-	if subPhysicalActive(p) {
-		tailLen = max(tailLen, subPhysicalTail(pp))
-	}
+	revDelay, tailLen, _, _, _ := tailTiming(pp, len(ir[0]))
 
 	// 曲の長さは、キャッシュに当たった段のメタから分かる。無ければ、バスを最後まで読んで分かる
 	songLen, known := 0, false

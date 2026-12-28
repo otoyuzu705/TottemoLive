@@ -89,6 +89,17 @@ func (b *Biquad) Process(x []float32) {
 	}
 }
 
+// FreqResp は周波数 hz(Hz、サンプルレート fs)における複素周波数応答 H(e^{jω}) を返す。
+func (b *Biquad) FreqResp(fs, hz float64) complex128 {
+	w := 2 * math.Pi * hz / fs
+	s, c := math.Sincos(w)
+	z1 := complex(c, -s)
+	z2 := z1 * z1
+	num := complex(b.b0, 0) + complex(b.b1, 0)*z1 + complex(b.b2, 0)*z2
+	den := complex(1, 0) + complex(b.a1, 0)*z1 + complex(b.a2, 0)*z2
+	return num / den
+}
+
 // LR4 は4次のLinkwitz-Riley(2次Butterworthを2段)。状態を持つので、信号を区切って順に Process してよい
 // (区切り方に結果は依らない)。同じ周波数の低域通過と高域通過の合計は、位相はずれるが振幅はフラットになる。
 type LR4 struct{ s1, s2 *Biquad }
@@ -103,6 +114,11 @@ func NewLR4HighPass(fs, f0 float64) *LR4 { return &LR4{s1: HighPass(fs, f0), s2:
 func (f *LR4) Process(x []float32) {
 	f.s1.Process(x)
 	f.s2.Process(x)
+}
+
+// FreqResp は周波数 hz(Hz、サンプルレート fs)における複素周波数応答を返す。
+func (f *LR4) FreqResp(fs, hz float64) complex128 {
+	return f.s1.FreqResp(fs, hz) * f.s2.FreqResp(fs, hz)
 }
 
 // LR4LowPass は4次のLinkwitz-Riley低域通過(2次Butterworthを2段)をその場で掛ける。

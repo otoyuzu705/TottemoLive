@@ -24,8 +24,9 @@ func TestFirstArrival(t *testing.T) {
 		t.Error("must use the nearest speaker, not the farthest")
 	}
 	p.Venue.Speakers = nil
+	p.Sub.Enabled = "off"
 	if firstArrivalSamples(p) != 0 {
-		t.Error("no speakers should give 0")
+		t.Error("no speakers and no subs should give 0")
 	}
 }
 

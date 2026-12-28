@@ -74,18 +74,8 @@ func (e *Engine) previewWindowOnce(ctx context.Context, p project.Project, start
 	if err != nil {
 		return nil, err
 	}
-	revDelay := firstArrivalSamples(p)
 	useEarly := earlyActive(p)
-	earlyTail := 0
-	if useEarly {
-		earlyTail = earlyMaxTail(pp)
-	}
-	tailLen := max(revDelay+len(ir[0]), earlyTail)
-	subTail := 0
-	if subPhysicalActive(p) {
-		subTail = subPhysicalTail(pp)
-		tailLen = max(tailLen, subTail)
-	}
+	revDelay, tailLen, earlyTail, fillTail, subTail := tailTiming(pp, len(ir[0]))
 	outLen := songLen + tailLen
 
 	// 窓 [s0, s1)(出力の時刻)。曲の終わり近くでも、長さを保つように手前へずらす
@@ -95,9 +85,9 @@ func (e *Engine) previewWindowOnce(ctx context.Context, p project.Project, start
 	last := min(max(outLen-width, 0), max(songLen+revDelay-minBusSec*sampleRate, 0))
 	s0 := min(max(int(math.Round(startSec*sampleRate)), 0), last)
 	s1 := min(s0+width, outLen)
-	// 窓に届く音は、窓より前のバスにもある(残響・初期反射の尾と伝搬遅延)。その長さぶん手前から計算する
-	maxDelay := int(math.Ceil(venue.MaxDistanceM(pp.pr) / spatial.SpeedOfSound * sampleRate))
-	lookback := max(len(ir[0])+maxDelay, earlyTail, subTail)
+	// 窓に届く音は、窓より前のバスにもある(残響・初期反射の尾、フィルの追加遅延、伝搬遅延)。その長さぶん手前から計算する
+	maxDelay := int(math.Ceil(venue.MaxDistanceM(pp.pr)/spatial.SpeedOfSound*sampleRate)) + maxFillDelaySamples(p)
+	lookback := max(len(ir[0])+maxDelay, earlyTail, fillTail, subTail)
 	a := max(s0-lookback, 0)
 	seg, err := paSp.ReadRange(a, min(s1, songLen))
 	if err != nil {

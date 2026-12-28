@@ -26,14 +26,28 @@ func earlyOptsFor(pp *prepared, s project.Speaker) venue.EarlyOptions {
 	}
 }
 
-// earlyMaxTail は、このプロジェクトの初期反射IRが持ちうる最大長(サンプル数)。無効なら 0。
+// earlyMaxTail は、このプロジェクトの初期反射IRが持ちうる最大長(サンプル数、フィルの delayMs 込み)。無効なら 0。
 func earlyMaxTail(pp *prepared) int {
 	if !earlyActive(pp.p) {
 		return 0
 	}
+	p := pp.p
 	maxLen := 0
-	for _, s := range pp.p.Venue.Speakers {
-		n := venue.EarlyIRTailSamples(pp.pr, pp.p.Reverb, pp.p.Listener, []project.Speaker{s}, sampleRate, earlyOptsFor(pp, s))
+	if mainAudible(p) {
+		for _, s := range p.Venue.Speakers {
+			n := venue.EarlyIRTailSamples(pp.pr, p.Reverb, p.Listener, []project.Speaker{s}, sampleRate, earlyOptsFor(pp, s))
+			if n > maxLen {
+				maxLen = n
+			}
+		}
+	}
+	for _, f := range p.Venue.Fills {
+		if !fillAudible(p.Venue, f) {
+			continue
+		}
+		sp := fillAsSpeaker(f)
+		n := venue.EarlyIRTailSamples(pp.pr, p.Reverb, p.Listener, []project.Speaker{sp}, sampleRate, earlyFillOptsFor(pp, f)) +
+			fillDelaySamples(f.DelayMs, sampleRate)
 		if n > maxLen {
 			maxLen = n
 		}
@@ -41,13 +55,21 @@ func earlyMaxTail(pp *prepared) int {
 	return maxLen
 }
 
+type fillEarlyStream struct {
+	prep *fillPrep
+	conv *dsp.StreamConvolver
+}
+
 // earlyProc は鏡像音源法(ISM)による方向別初期反射を、バスから流し処理で作る処理器。
-// スピーカーごとに初期反射のステレオIRを並列に畳み込み、スピーカーの順に合算する(順序固定)。
+// スピーカー・フィルごとに初期反射のステレオIRを並列に畳み込み、スピーカー → フィルの順に合算する(順序固定)。
+// サブがミュートされても有効ならメインのクロスオーバーは外さない。
 type earlyProc struct {
 	pp     *prepared
+	mainOn bool
 	subOn  bool
 	spk    []*dsp.StreamConvolver
 	hp     []*dsp.LR4
+	fills  []*fillEarlyStream
 	q      []*frameQueue
 	out    *frameQueue
 	feeds  [][]float32
@@ -57,24 +79,44 @@ type earlyProc struct {
 func newEarlyProc(pp *prepared) *earlyProc {
 	p := pp.p
 	ep := &earlyProc{
-		pp:    pp,
-		subOn: subsActive(p),
-		out:   newFrameQueue(2),
+		pp:     pp,
+		mainOn: mainAudible(p),
+		subOn:  subsActive(p),
+		out:    newFrameQueue(2),
 	}
-	for _, s := range p.Venue.Speakers {
-		ir := venue.BuildSpeakerEarlyIR(pp.pr, p.Reverb, p.Listener, s, pp.set, sampleRate, earlyOptsFor(pp, s))
-		ep.spk = append(ep.spk, dsp.NewStreamConvolver(ir[0], ir[1]))
-		ep.q = append(ep.q, newFrameQueue(2))
-		if ep.subOn {
-			ep.hp = append(ep.hp, dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz))
+	if ep.mainOn {
+		for _, s := range p.Venue.Speakers {
+			ir := venue.BuildSpeakerEarlyIR(pp.pr, p.Reverb, p.Listener, s, pp.set, sampleRate, earlyOptsFor(pp, s))
+			ep.spk = append(ep.spk, dsp.NewStreamConvolver(ir[0], ir[1]))
+			ep.q = append(ep.q, newFrameQueue(2))
+			if ep.subOn {
+				ep.hp = append(ep.hp, dsp.NewLR4HighPass(sampleRate, p.Sub.CrossoverHz))
+			}
 		}
+		ep.feeds = make([][]float32, len(ep.spk))
 	}
-	ep.feeds = make([][]float32, len(ep.spk))
+	for _, f := range p.Venue.Fills {
+		if !fillAudible(p.Venue, f) {
+			continue
+		}
+		ir := venue.BuildSpeakerEarlyIR(pp.pr, p.Reverb, p.Listener, fillAsSpeaker(f), pp.set, sampleRate, earlyFillOptsFor(pp, f))
+		ep.fills = append(ep.fills, &fillEarlyStream{
+			prep: newFillPrep(f),
+			conv: dsp.NewStreamConvolver(ir[0], ir[1]),
+		})
+		ep.q = append(ep.q, newFrameQueue(2))
+	}
 	return ep
 }
 
 // Push はバスの続き(ステレオ)を与える。バスは Push の間だけ読む。
 func (e *earlyProc) Push(bus [][]float32) {
+	if len(e.q) == 0 {
+		if n := len(bus[0]); n > 0 {
+			e.out.push([][]float32{make([]float32, n), make([]float32, n)})
+		}
+		return
+	}
 	var wg sync.WaitGroup
 	for i := range e.spk {
 		wg.Add(1)
@@ -90,6 +132,16 @@ func (e *earlyProc) Push(bus [][]float32) {
 			e.q[i].push(out)
 		}()
 	}
+	fillBase := len(e.spk)
+	for k, f := range e.fills {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in := f.prep.process(bus)
+			out := f.conv.Process(in)
+			e.q[fillBase+k].push(out)
+		}()
+	}
 	wg.Wait()
 	e.drain()
 }
@@ -103,6 +155,11 @@ func (e *earlyProc) Flush() {
 	for i, c := range e.spk {
 		e.q[i].push(c.Flush())
 		e.q[i].end()
+	}
+	fillBase := len(e.spk)
+	for k, f := range e.fills {
+		e.q[fillBase+k].push(f.conv.Flush())
+		e.q[fillBase+k].end()
 	}
 	e.drain()
 }
