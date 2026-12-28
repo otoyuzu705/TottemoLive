@@ -290,6 +290,7 @@ export namespace project {
 	    arrayElements: number;
 	    arrayLengthM: number;
 	    arraySplayDeg: number;
+	    arrayCurve: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Spatial(source);
@@ -310,6 +311,7 @@ export namespace project {
 	        this.arrayElements = source["arrayElements"];
 	        this.arrayLengthM = source["arrayLengthM"];
 	        this.arraySplayDeg = source["arraySplayDeg"];
+	        this.arrayCurve = source["arrayCurve"];
 	    }
 	}
 	export class Sub {
@@ -486,6 +488,110 @@ export namespace project {
 
 export namespace render {
 	
+	export class ArrayBandCoverage {
+	    hz: number;
+	    frontDb: number;
+	    centerDb: number;
+	    rearDb: number;
+	    sideDb: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ArrayBandCoverage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hz = source["hz"];
+	        this.frontDb = source["frontDb"];
+	        this.centerDb = source["centerDb"];
+	        this.rearDb = source["rearDb"];
+	        this.sideDb = source["sideDb"];
+	    }
+	}
+	export class ArrayCoverage {
+	    spreadDb: number;
+	    centerBandSpreadDb: number;
+	    bands: ArrayBandCoverage[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ArrayCoverage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.spreadDb = source["spreadDb"];
+	        this.centerBandSpreadDb = source["centerBandSpreadDb"];
+	        this.bands = this.convertValues(source["bands"], ArrayBandCoverage);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ArraySuggestion {
+	    project: project.Project;
+	    tiltDeg: number;
+	    splayDeg: number;
+	    curve: number;
+	    before: ArrayCoverage;
+	    after: ArrayCoverage;
+	    changedMode: boolean;
+	    noChangeNeeded: boolean;
+	    unavailable: boolean;
+	    improvementDb: number;
+	    clamped: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ArraySuggestion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project = this.convertValues(source["project"], project.Project);
+	        this.tiltDeg = source["tiltDeg"];
+	        this.splayDeg = source["splayDeg"];
+	        this.curve = source["curve"];
+	        this.before = this.convertValues(source["before"], ArrayCoverage);
+	        this.after = this.convertValues(source["after"], ArrayCoverage);
+	        this.changedMode = source["changedMode"];
+	        this.noChangeNeeded = source["noChangeNeeded"];
+	        this.unavailable = source["unavailable"];
+	        this.improvementDb = source["improvementDb"];
+	        this.clamped = source["clamped"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class MainHeatmap {
 	    levelDb: number[];
 	    interferenceDb: number[];

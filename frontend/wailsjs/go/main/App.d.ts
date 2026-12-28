@@ -72,3 +72,5 @@ export function StemSeparationAvailable():Promise<boolean>;
 export function SubHeatmap(arg1:project.Project,arg2:number,arg3:number,arg4:number):Promise<Array<number>>;
 
 export function SubTiming(arg1:project.Project):Promise<venue.SubTiming>;
+
+export function SuggestArray(arg1:project.Project):Promise<render.ArraySuggestion>;

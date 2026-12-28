@@ -8,6 +8,64 @@ export const PA_DIRECTIVITY_LINE_ARRAY_DETAILED = 'line-array-detailed'
 const MAX_SPLAY_DEG = 170
 const MAX_ELEMENTS = 64
 const STRAIGHT_EPS_RAD = 1e-6
+const MIN_CURVE = 1
+const MAX_CURVE = 4
+
+// 8点 Gauss-Legendre 求積の正側分点と重み(Go internal/spatial/direct_band.go と同一)。
+const GL8_X = [
+  0.1834346424956498,
+  0.525532409916329,
+  0.7966664774136267,
+  0.9602898564975363,
+] as const
+const GL8_W = [
+  0.362683783378362,
+  0.3137066458778873,
+  0.2223810344533745,
+  0.1012285362903763,
+] as const
+
+export function clampArrayCurve(curve: number | undefined): number {
+  if (!Number.isFinite(curve)) return MIN_CURVE
+  return clamp(curve!, MIN_CURVE, MAX_CURVE)
+}
+
+function integrateJCurveStep(
+  a: number,
+  b: number,
+  lengthM: number,
+  splayRad: number,
+  gamma: number,
+): { dpf: number; dpu: number } {
+  if (a === b) return { dpf: 0, dpu: 0 }
+  const halfS = splayRad * 0.5
+  let dpf = 0
+  let dpu = 0
+  if (a === 0) {
+    for (let k = 0; k < 4; k++) {
+      for (const sign of [-1, 1] as const) {
+        const u = 0.5 + 0.5 * sign * GL8_X[k]
+        const t = b * u * u
+        const alpha = halfS - splayRad * Math.pow(t, gamma)
+        const w = 0.5 * GL8_W[k] * 2 * b * u
+        dpf += w * lengthM * Math.sin(alpha)
+        dpu += w * -lengthM * Math.cos(alpha)
+      }
+    }
+    return { dpf, dpu }
+  }
+  const mid = 0.5 * (a + b)
+  const half = 0.5 * (b - a)
+  for (let k = 0; k < 4; k++) {
+    const dx = half * GL8_X[k]
+    const w = half * GL8_W[k]
+    const a1 = halfS - splayRad * Math.pow(mid - dx, gamma)
+    const a2 = halfS - splayRad * Math.pow(mid + dx, gamma)
+    dpf += w * lengthM * (Math.sin(a1) + Math.sin(a2))
+    dpu += w * -lengthM * (Math.cos(a1) + Math.cos(a2))
+  }
+  return { dpf, dpu }
+}
 
 export interface Vec3 {
   x: number
@@ -30,6 +88,7 @@ export interface LineArraySpatialLike {
   arrayElements?: number
   arrayLengthM?: number
   arraySplayDeg?: number
+  arrayCurve?: number
 }
 
 export interface LineArrayGeometryInput {
@@ -41,6 +100,7 @@ export interface LineArrayGeometryInput {
   arrayElements?: number
   arrayLengthM?: number
   arraySplayDeg?: number
+  arrayCurve?: number
 }
 
 export interface LineArrayElement {
@@ -73,14 +133,31 @@ export interface LineArrayGeometry {
   lengthM: number
   /** 正規化後の総開き角(度, 0..170) */
   splayDeg: number
+  /** 正規化後の下段への集中(γ, 1..4) */
+  curve: number
   /** 1素子あたりの区間弧長(m)。1素子相当では 0 */
   segmentLengthM: number
-  /** 円弧の曲率半径(m)。直線時は null */
+  /** 円弧の曲率半径(m)。直線時・Jカーブ時は null */
   radiusM: number | null
   /** 各素子(下から上) */
   elements: LineArrayElement[]
   /** 弧全体のサンプル点(ワールド座標、下端 -L/2 〜 上端 +L/2) */
   arcCurve: Vec3[]
+  /** 上端(t=0)のワールド座標と床に対するピッチ角(度) */
+  topEnd: Vec3
+  topPitchDeg: number
+  /** 下端(t=1)のワールド座標と床に対するピッチ角(度) */
+  bottomEnd: Vec3
+  bottomPitchDeg: number
+}
+
+export interface EarPlaneRayResult {
+  endY: number
+  endZ: number
+  /** 客席奥行き [0, depthM] 内で耳の高さの面に当たったか */
+  hitInAudience: boolean
+  /** 当たった場合の奥行き y(m) */
+  hitY: number | null
 }
 
 export interface SidePoint2D {
@@ -172,11 +249,13 @@ export function computeLineArrayGeometry(input: LineArrayGeometryInput): LineArr
   const lengthM = Math.max(0, rawL)
   const rawSplay = Number.isFinite(input.arraySplayDeg) ? input.arraySplayDeg! : 0
   const splayDeg = clamp(rawSplay, 0, MAX_SPLAY_DEG)
+  const curve = clampArrayCurve(input.arrayCurve)
+  const aimTiltDeg = Number.isFinite(input.aimTiltDeg) ? input.aimTiltDeg! : 0
 
   const isSingleHorn = elementCount <= 1 || lengthM <= 0
   const splayRad = (splayDeg * Math.PI) / 180
   const isStraight = isSingleHorn || splayRad < STRAIGHT_EPS_RAD
-  const basis = speakerBasis(input.aimYawDeg ?? 0, input.aimTiltDeg ?? 0)
+  const basis = speakerBasis(input.aimYawDeg ?? 0, aimTiltDeg)
 
   const toWorldPoint = (lf: number, lu: number): Vec3 => ({
     x: ox + lf * basis.fwd.x + lu * basis.up.x,
@@ -190,12 +269,14 @@ export function computeLineArrayGeometry(input: LineArrayGeometryInput): LineArr
   })
 
   if (isSingleHorn) {
+    const origin = { x: ox, y: oy, z: oz }
     return {
       isSingleHorn: true,
       isStraight: true,
       elementCount: 1,
       lengthM,
       splayDeg,
+      curve,
       segmentLengthM: 0,
       radiusM: null,
       elements: [
@@ -205,17 +286,23 @@ export function computeLineArrayGeometry(input: LineArrayGeometryInput): LineArr
           angleRad: 0,
           localFwd: 0,
           localUp: 0,
-          world: { x: ox, y: oy, z: oz },
+          world: origin,
           fwd: basis.fwd,
           tangent: basis.up,
         },
       ],
       arcCurve: [],
+      topEnd: origin,
+      topPitchDeg: aimTiltDeg,
+      bottomEnd: origin,
+      bottomPitchDeg: aimTiltDeg,
     }
   }
 
   const segmentLengthM = lengthM / elementCount
-  const radiusM = isStraight ? null : lengthM / splayRad
+  const isJCurve = !isStraight && curve !== 1
+  const radiusM = isStraight || isJCurve ? null : lengthM / splayRad
+  const halfS = splayRad * 0.5
 
   const sampleArc = (arcS: number) => {
     if (isStraight || radiusM === null) {
@@ -229,31 +316,122 @@ export function computeLineArrayGeometry(input: LineArrayGeometryInput): LineArr
     }
   }
 
-  const elements: LineArrayElement[] = []
-  for (let i = 0; i < elementCount; i++) {
-    const t = (i + 0.5) / elementCount - 0.5
-    const arcS = t * lengthM
-    const { angleRad, localFwd, localUp } = sampleArc(arcS)
-    const c = Math.cos(angleRad)
-    const s = Math.sin(angleRad)
-    elements.push({
-      index: i,
-      arcS,
-      angleRad,
-      localFwd,
-      localUp,
-      world: toWorldPoint(localFwd, localUp),
-      fwd: toWorldDir(c, s),
-      tangent: toWorldDir(-s, c),
-    })
+  const elements: LineArrayElement[] = new Array(elementCount)
+  if (!isJCurve) {
+    for (let i = 0; i < elementCount; i++) {
+      const t = (i + 0.5) / elementCount - 0.5
+      const arcS = t * lengthM
+      const { angleRad, localFwd, localUp } = sampleArc(arcS)
+      const c = Math.cos(angleRad)
+      const s = Math.sin(angleRad)
+      elements[i] = {
+        index: i,
+        arcS,
+        angleRad,
+        localFwd,
+        localUp,
+        world: toWorldPoint(localFwd, localUp),
+        fwd: toWorldDir(c, s),
+        tangent: toWorldDir(-s, c),
+      }
+    }
+  } else {
+    // Go internal/spatial/direct_band.go の computeArrayElemPoses と同一式。
+    // t=0 が上端、t=1 が下端。i=0 が下端側、i=n-1 が上端側。
+    let pf = 0
+    let pu = 0
+    let prevT = 0.5
+    for (let i = elementCount - 1; i >= 0; i--) {
+      const t = 1 - (i + 0.5) / elementCount
+      if (t < 0.5) continue
+      const step = integrateJCurveStep(prevT, t, lengthM, splayRad, curve)
+      pf += step.dpf
+      pu += step.dpu
+      prevT = t
+      const angleRad = halfS - splayRad * Math.pow(t, curve)
+      const c = Math.cos(angleRad)
+      const s = Math.sin(angleRad)
+      elements[i] = {
+        index: i,
+        arcS: (0.5 - t) * lengthM,
+        angleRad,
+        localFwd: pf,
+        localUp: pu,
+        world: toWorldPoint(pf, pu),
+        fwd: toWorldDir(c, s),
+        tangent: toWorldDir(-s, c),
+      }
+    }
+    pf = 0
+    pu = 0
+    prevT = 0.5
+    for (let i = 0; i < elementCount; i++) {
+      const t = 1 - (i + 0.5) / elementCount
+      if (t >= 0.5) continue
+      const step = integrateJCurveStep(t, prevT, lengthM, splayRad, curve)
+      pf -= step.dpf
+      pu -= step.dpu
+      prevT = t
+      const angleRad = halfS - splayRad * Math.pow(t, curve)
+      const c = Math.cos(angleRad)
+      const s = Math.sin(angleRad)
+      elements[i] = {
+        index: i,
+        arcS: (0.5 - t) * lengthM,
+        angleRad,
+        localFwd: pf,
+        localUp: pu,
+        world: toWorldPoint(pf, pu),
+        fwd: toWorldDir(c, s),
+        tangent: toWorldDir(-s, c),
+      }
+    }
   }
 
   const curveSteps = Math.max(16, elementCount * 4)
   const arcCurve: Vec3[] = []
-  for (let k = 0; k <= curveSteps; k++) {
-    const arcS = (k / curveSteps - 0.5) * lengthM
-    const { localFwd, localUp } = sampleArc(arcS)
-    arcCurve.push(toWorldPoint(localFwd, localUp))
+  let topEnd: Vec3
+  let bottomEnd: Vec3
+  if (!isJCurve) {
+    for (let k = 0; k <= curveSteps; k++) {
+      const arcS = (k / curveSteps - 0.5) * lengthM
+      const { localFwd, localUp } = sampleArc(arcS)
+      arcCurve.push(toWorldPoint(localFwd, localUp))
+    }
+    bottomEnd = arcCurve[0]
+    topEnd = arcCurve[arcCurve.length - 1]
+  } else {
+    // 偶数分割にして中央(t=0.5)を厳密に原点 (0,0) に置く。
+    const halfSteps = Math.max(8, Math.ceil(curveSteps / 2))
+    const lowerPts: Vec3[] = []
+    let pf = 0
+    let pu = 0
+    let prevT = 0.5
+    for (let k = 1; k <= halfSteps; k++) {
+      const t = 0.5 + 0.5 * (k / halfSteps)
+      const step = integrateJCurveStep(prevT, t, lengthM, splayRad, curve)
+      pf += step.dpf
+      pu += step.dpu
+      prevT = t
+      lowerPts.push(toWorldPoint(pf, pu))
+    }
+    const upperPts: Vec3[] = []
+    pf = 0
+    pu = 0
+    prevT = 0.5
+    for (let k = 1; k <= halfSteps; k++) {
+      const t = 0.5 - 0.5 * (k / halfSteps)
+      const step = integrateJCurveStep(t, prevT, lengthM, splayRad, curve)
+      pf -= step.dpf
+      pu -= step.dpu
+      prevT = t
+      upperPts.push(toWorldPoint(pf, pu))
+    }
+    for (let i = lowerPts.length - 1; i >= 0; i--) arcCurve.push(lowerPts[i])
+    arcCurve.push(toWorldPoint(0, 0))
+    for (let i = 0; i < upperPts.length; i++) arcCurve.push(upperPts[i])
+    bottomEnd = arcCurve[0]
+    topEnd = arcCurve[arcCurve.length - 1]
   }
 
   return {
@@ -262,11 +440,124 @@ export function computeLineArrayGeometry(input: LineArrayGeometryInput): LineArr
     elementCount,
     lengthM,
     splayDeg,
+    curve,
     segmentLengthM,
     radiusM,
     elements,
     arcCurve,
+    topEnd,
+    topPitchDeg: aimTiltDeg + (isStraight ? 0 : splayDeg * 0.5),
+    bottomEnd,
+    bottomPitchDeg: aimTiltDeg - (isStraight ? 0 : splayDeg * 0.5),
   }
+}
+
+/**
+ * 素子の向き線(world -> +fwd)と耳の高さの面(z = listenerZ)の交点を側面図用に求める。
+ * 客席奥行き [0, depthM] 内で当たる場合のみ hitInAudience = true。
+ * 客席端を超える・上向き/水平のときは図の端(maxEdgeY)まで薄い線で伸ばし印を付けない。
+ */
+export function intersectRayWithEarPlane(
+  world: Vec3,
+  fwd: Vec3,
+  listenerZ: number,
+  depthM: number,
+  maxEdgeY = depthM,
+  minEdgeY = -6,
+): EarPlaneRayResult {
+  const edgeY = Math.max(depthM, maxEdgeY)
+  // 後方に向いている場合
+  if (fwd.y < -1e-6) {
+    if (fwd.z < -1e-6) {
+      const t = (listenerZ - world.z) / fwd.z
+      if (t > 0) {
+        const y = world.y + t * fwd.y
+        if (y >= 0 && y <= depthM) {
+          return { endY: y, endZ: listenerZ, hitInAudience: true, hitY: y }
+        }
+      }
+    }
+    const tEdge = (minEdgeY - world.y) / fwd.y
+    return {
+      endY: minEdgeY,
+      endZ: world.z + Math.max(0, tEdge) * fwd.z,
+      hitInAudience: false,
+      hitY: null,
+    }
+  }
+  // 水平・上向き: 耳の高さより下へ向かわない
+  if (fwd.z >= -1e-6 || world.z <= listenerZ) {
+    const tEdge = fwd.y > 1e-6 ? Math.max(0, (edgeY - world.y) / fwd.y) : 0
+    return {
+      endY: fwd.y > 1e-6 ? edgeY : world.y,
+      endZ: world.z + tEdge * fwd.z,
+      hitInAudience: false,
+      hitY: null,
+    }
+  }
+  const t = (listenerZ - world.z) / fwd.z
+  const hitY = world.y + t * fwd.y
+  if (hitY >= 0 && hitY <= depthM) {
+    return { endY: hitY, endZ: listenerZ, hitInAudience: true, hitY }
+  }
+  if (hitY > depthM && fwd.y > 1e-6) {
+    const tClip = Math.max(0, (edgeY - world.y) / fwd.y)
+    return {
+      endY: edgeY,
+      endZ: world.z + tClip * fwd.z,
+      hitInAudience: false,
+      hitY: null,
+    }
+  }
+  return {
+    endY: clamp(hitY, minEdgeY, edgeY),
+    endZ: listenerZ,
+    hitInAudience: false,
+    hitY: null,
+  }
+}
+
+/** 端のピッチ角(床に対する角度、度)と端位置から耳の高さの面(z = listenerZ)に届く奥行き(m)を返す。 */
+export function reachDepthAtPitch(startY: number, startZ: number, pitchDeg: number, listenerZ: number): number | null {
+  if (pitchDeg >= -0.05 || startZ <= listenerZ) return null
+  const rad = (pitchDeg * Math.PI) / 180
+  const dz = listenerZ - startZ
+  const t = dz / Math.sin(rad)
+  if (!Number.isFinite(t) || t <= 0) return null
+  return startY + t * Math.cos(rad)
+}
+
+export function formatDegShort(deg: number): string {
+  const r = Math.round(deg)
+  if (r === 0) return '0°'
+  return r > 0 ? `+${r}°` : `−${Math.abs(r)}°`
+}
+
+export function formatReachLines(
+  geom: Pick<LineArrayGeometry, 'topEnd' | 'topPitchDeg' | 'bottomEnd' | 'bottomPitchDeg'>,
+  listenerZ: number,
+  depthM: number,
+): { top: string; bottom: string } {
+  const fmtOne = (label: string, end: Vec3, pitchDeg: number) => {
+    const y = reachDepthAtPitch(end.y, end.z, pitchDeg, listenerZ)
+    const ang = formatDegShort(pitchDeg)
+    if (y === null) return `${label} ${ang} → ${label === '上端' ? '最後列の先' : '客席外'}`
+    if (y > depthM + 1e-6) return `${label} ${ang} → 最後列の先`
+    return `${label} ${ang} → ${Math.round(y)} m`
+  }
+  return {
+    top: fmtOne('上端', geom.topEnd, geom.topPitchDeg),
+    bottom: fmtOne('下端', geom.bottomEnd, geom.bottomPitchDeg),
+  }
+}
+
+export function formatReachText(
+  geom: Pick<LineArrayGeometry, 'topEnd' | 'topPitchDeg' | 'bottomEnd' | 'bottomPitchDeg'>,
+  listenerZ: number,
+  depthM: number,
+): string {
+  const { top, bottom } = formatReachLines(geom, listenerZ, depthM)
+  return `${top} / ${bottom}`
 }
 
 /** 1素子の側面図矩形(SVG座標: x=world.y, y=-world.z)の4頂点を返す。 */

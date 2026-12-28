@@ -153,6 +153,14 @@ test('buildMainRequestKey tracks all effective inputs and ignores ineffective on
   assert.notEqual(buildMainRequestKey({ ...p, spatial: { ...p.spatial, arrayElements: 12 } }, req, 80, 70), k0)
   assert.notEqual(buildMainRequestKey({ ...p, spatial: { ...p.spatial, arrayLengthM: 3.6 } }, req, 80, 70), k0)
   assert.notEqual(buildMainRequestKey({ ...p, spatial: { ...p.spatial, arraySplayDeg: 10 } }, req, 80, 70), k0)
+  // line-array-detailed のときだけ arrayCurve がキーに効く
+  assert.notEqual(buildMainRequestKey({ ...p, spatial: { ...p.spatial, arrayCurve: 2.5 } }, req, 80, 70), k0)
+  const pSimple = { ...p, spatial: { ...p.spatial, paDirectivity: 'line-array', arrayCurve: 1 } }
+  assert.equal(buildMainRequestKey({ ...pSimple, spatial: { ...pSimple.spatial, arrayCurve: 2.5 } }, req, 80, 70), buildMainRequestKey(pSimple, req, 80, 70))
+  const pHorn = { ...p, spatial: { ...p.spatial, paDirectivity: 'horn', arrayCurve: 1 } }
+  assert.equal(buildMainRequestKey({ ...pHorn, spatial: { ...pHorn.spatial, arrayCurve: 3 } }, req, 80, 70), buildMainRequestKey(pHorn, req, 80, 70))
+  const pOmni = { ...p, spatial: { ...p.spatial, paDirectivity: 'omni', arrayCurve: 1 } }
+  assert.equal(buildMainRequestKey({ ...pOmni, spatial: { ...pOmni.spatial, arrayCurve: 3 } }, req, 80, 70), buildMainRequestKey(pOmni, req, 80, 70))
 
   // When airCompensation=0 (or airAbsorption=0), maxDb does NOT affect key
   const compOffA = { ...p, spatial: { ...p.spatial, airCompensation: 0, airCompensationMaxDb: 6 } }

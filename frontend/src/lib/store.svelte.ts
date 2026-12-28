@@ -1,9 +1,25 @@
 import { untrack } from 'svelte'
 import * as Go from '../../wailsjs/go/main/App'
 import { EventsOn, OnFileDrop } from '../../wailsjs/runtime/runtime'
-import type { main, params, project, venue } from '../../wailsjs/go/models'
+import type { main, params, project, render, venue } from '../../wailsjs/go/models'
 import { player } from './player.svelte'
 import { parseBandSeries, type BandSeries } from './spectrum'
+import type { HeatmapMode } from './mainHeatmap'
+import {
+  consumeAppliedBaselineHandoff,
+  updateSuggestSnapshotMode,
+  type AppliedBaselinePayload,
+  type SuggestViewSnapshot,
+} from './suggestHandoff'
+
+export interface ArraySuggestionState {
+  res: render.ArraySuggestion
+  baseProj: project.Project
+  baseKey: string
+  resetSeq: number
+}
+
+export type AppliedBaselineHandoff = AppliedBaselinePayload
 
 const PREVIEW_DEBOUNCE_MS = 200
 /** これより長い曲では、曲全体の前に、再生位置の周辺だけを先に処理する(先行プレビュー) */
@@ -30,12 +46,23 @@ class AppState {
   busy = $state(0)
   /** 会場プリセット変更・プロジェクト読込・新規作成で増える通し番号(配置比較元の破棄判定用) */
   layoutResetSeq = $state(0)
+  /** ラインアレイ角度提案の状態(適用まで app.proj は変えない) */
+  arraySuggestion = $state<ArraySuggestionState | null>(null)
+  suggesting = $state(false)
+  suggestError = $state('')
+  suggestNotice = $state('')
+  /** 提案適用時に VenueMap へ変更前の配置を比較元として引き渡す */
+  appliedBaseline = $state<AppliedBaselineHandoff | null>(null)
+  /** 提案プレビュー開始前の表示状態(VenueMap の作り直しを跨いで保持する) */
+  suggestViewSnapshot: SuggestViewSnapshot | null = null
   toast = $state('')
 
   private timer = 0
   private origTimer = 0
   private seq = 0
   private origSeq = 0
+  private suggestSeq = 0
+  private appliedBaselineSeq = 0
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -179,6 +206,7 @@ class AppState {
   // --- プロジェクト ---
 
   async newProject() {
+    this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
     this.proj = await Go.NewProject()
     this.infos = {}
     this.peaks = {}
@@ -200,6 +228,7 @@ class AppState {
           this.notify(`音源を読めません: ${s.path}`)
         }
       }
+      this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
       this.proj = p
       this.infos = infos
       this.peaks = {}
@@ -230,10 +259,87 @@ class AppState {
   async applyVenue(id: string) {
     if (!this.proj) return
     try {
+      this.dismissArraySuggestion(this.arraySuggestion ? 'プロジェクトが変更されたため、提案を破棄しました' : '')
       this.proj = await Go.ApplyVenue(this.proj, id)
       this.layoutResetSeq++
     } catch (e) {
       this.fail(e)
+    }
+  }
+
+  // --- ラインアレイ角度提案 ---
+
+  async requestArraySuggestion() {
+    if (!this.proj) return
+    const baseProj = $state.snapshot(this.proj) as project.Project
+    const baseKey = JSON.stringify(baseProj)
+    const resetSeq = this.layoutResetSeq
+    const mine = ++this.suggestSeq
+    this.suggesting = true
+    this.suggestError = ''
+    this.suggestNotice = ''
+    try {
+      const res = await Go.SuggestArray(baseProj)
+      if (mine !== this.suggestSeq) return
+      this.suggesting = false
+      // Go 側で新しい要求・終了により中断された場合は空(Version 0)が返る
+      if (!res || !res.project || !res.project.version) return
+      const curKey = this.proj ? JSON.stringify($state.snapshot(this.proj)) : ''
+      if (curKey !== baseKey || this.layoutResetSeq !== resetSeq) {
+        this.arraySuggestion = null
+        this.suggestNotice = '計算中にプロジェクトが変更されたため、提案を破棄しました'
+        return
+      }
+      this.arraySuggestion = { res, baseProj, baseKey, resetSeq }
+    } catch (e) {
+      if (mine !== this.suggestSeq) return
+      this.suggesting = false
+      this.suggestError = message(e)
+    }
+  }
+
+  applyArraySuggestion() {
+    const s = this.arraySuggestion
+    if (!s || s.res.unavailable) return
+    this.appliedBaseline = {
+      seq: ++this.appliedBaselineSeq,
+      proj: s.baseProj,
+      presetId: s.baseProj.venue.preset,
+      resetSeq: s.resetSeq,
+    }
+    this.suggestViewSnapshot = null
+    this.suggestSeq++
+    this.suggesting = false
+    this.arraySuggestion = null
+    this.suggestError = ''
+    this.suggestNotice = ''
+    this.proj = s.res.project
+  }
+
+  consumeAppliedBaseline(): AppliedBaselineHandoff | null {
+    const { consumed, nextApplied } = consumeAppliedBaselineHandoff(this.appliedBaseline)
+    this.appliedBaseline = nextApplied
+    return consumed
+  }
+
+  updateSuggestViewMode(nextMode: HeatmapMode) {
+    this.suggestViewSnapshot = updateSuggestSnapshotMode(this.suggestViewSnapshot, nextMode)
+  }
+
+  dismissArraySuggestion(notice = '') {
+    this.suggestSeq++
+    this.suggesting = false
+    this.arraySuggestion = null
+    this.suggestError = ''
+    this.suggestNotice = notice
+  }
+
+  checkSuggestionValidity(curProjJson: string) {
+    const s = this.arraySuggestion
+    if (!s) return
+    if (this.layoutResetSeq !== s.resetSeq || curProjJson !== s.baseKey) {
+      this.arraySuggestion = null
+      this.suggestNotice = 'プロジェクトが変更されたため、提案を破棄しました'
     }
   }
 
