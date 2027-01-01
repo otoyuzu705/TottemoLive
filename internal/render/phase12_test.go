@@ -16,9 +16,7 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	base := project.New()
-	if base.Spatial.PaDirectivity != spatial.DirectivityOmni {
-		t.Fatalf("default paDirectivity = %q, want %q", base.Spatial.PaDirectivity, spatial.DirectivityOmni)
-	}
+	base.Spatial.SetPASetup(project.OmniPASetup())
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
 	base.Venue = project.DefaultVenue()
 	base.Venue.Preset = "livehouse"
@@ -27,9 +25,9 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	base.Venue.Subs = live.Subs
 	base.Reverb = live.Reverb
 
-	// 既定(omni)から指向性有効への切り替えで direct / early が再計算される
+	// 無指向から指向性有効への切り替えで direct / early / reverb が再計算される
 	runInvalidationCases(t, base, []invalidationCase{
-		{"spatial.paDirectivity omni->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early"}},
+		{"spatial.paDirectivity omni->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early", "reverb"}},
 	})
 
 	// 指向性・アレイ設定の各項目を検査するため line-array を基準にする
@@ -45,10 +43,10 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 		{"reverb.audienceDensity", func(p *project.Project) { p.Reverb.AudienceDensity = 0.2 }, []string{"early", "reverb"}},
 		{"reverb.decayScale (no early)", func(p *project.Project) { p.Reverb.DecayScale = 0.7 }, []string{"reverb"}},
 		{"spatial.hrirSet=kemar", func(p *project.Project) { p.Spatial.HrirSet = spatial.KemarName }, []string{"direct", "early"}},
-		{"spatial.paDirectivity=horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early"}},
-		{"spatial.paHorizDeg", func(p *project.Project) { p.Spatial.PaHorizDeg = 120 }, []string{"direct", "early"}},
-		{"spatial.arrayElements", func(p *project.Project) { p.Spatial.ArrayElements = 4 }, []string{"direct", "early"}},
-		{"spatial.arraySplayDeg", func(p *project.Project) { p.Spatial.ArraySplayDeg = 12 }, []string{"direct", "early"}},
+		{"spatial.paDirectivity=horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early", "reverb"}},
+		{"spatial.paHorizDeg", func(p *project.Project) { p.Spatial.PaHorizDeg = 120 }, []string{"direct", "early", "reverb"}},
+		{"spatial.arrayElements", func(p *project.Project) { p.Spatial.ArrayElements = 4 }, []string{"direct", "early", "reverb"}},
+		{"spatial.arraySplayDeg", func(p *project.Project) { p.Spatial.ArraySplayDeg = 12 }, []string{"direct", "early", "reverb"}},
 		{"speaker.aimYawDeg", func(p *project.Project) { p.Venue.Speakers[0].AimYawDeg = -20 }, []string{"direct", "early"}},
 		{"speaker.aimTiltDeg", func(p *project.Project) { p.Venue.Speakers[0].AimTiltDeg = -20 }, []string{"direct", "early"}},
 		{"speaker.z", func(p *project.Project) { p.Venue.Speakers[0].Z = 6 }, []string{"direct", "early", "reverb"}}, // 空気吸収補正ON時はFOH距離も変わる

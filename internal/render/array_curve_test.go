@@ -26,13 +26,13 @@ func TestArrayCurveParamsAndLegacy(t *testing.T) {
 	for i, s := range specs {
 		if s.Path == "spatial.arraySplayDeg" {
 			splayIdx = i
-			if s.Max != 60 || s.Default != 4 {
+			if s.Max != 60 || s.Default != 38 {
 				t.Fatalf("arraySplayDeg unexpected spec: %+v", s)
 			}
 		}
 		if s.Path == "spatial.arrayCurve" {
 			curveIdx = i
-			if s.Label != "ラインアレイ下段への集中" || s.Min != 1 || s.Max != 4 || s.Step != 0.1 || s.Default != 1 || !s.Advanced {
+			if s.Label != "ラインアレイ下段への集中" || s.Min != 1 || s.Max != 4 || s.Step != 0.1 || s.Default != 1.5 || !s.Advanced {
 				t.Fatalf("arrayCurve unexpected spec: %+v", s)
 			}
 		}
@@ -62,8 +62,8 @@ func TestArrayCurveParamsAndLegacy(t *testing.T) {
 	pBad := project.New()
 	pBad.Spatial.ArrayCurve = math.NaN()
 	pBad.Normalize()
-	if pBad.Spatial.ArrayCurve != 1 {
-		t.Fatalf("NaN ArrayCurve normalized to %v, want 1", pBad.Spatial.ArrayCurve)
+	if pBad.Spatial.ArrayCurve != 1.5 {
+		t.Fatalf("NaN ArrayCurve normalized to %v, want the default 1.5", pBad.Spatial.ArrayCurve)
 	}
 	pBad.Spatial.ArrayCurve = math.Inf(1)
 	pBad.Normalize()
@@ -135,11 +135,11 @@ func TestArrayCurveCacheKeyIsolation(t *testing.T) {
 			{mode + " arrayCurve ignored", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, nil},
 		})
 	}
-	// line-array-detailed では direct と early が再計算される
+	// line-array-detailed では direct・early・reverb が再計算される
 	bd := base.Clone()
 	bd.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
 	runInvalidationCases(t, bd, []invalidationCase{
-		{"detailed arrayCurve invalidates", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, []string{"direct", "early"}},
+		{"detailed arrayCurve invalidates", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, []string{"direct", "early", "reverb"}},
 	})
 }
 

@@ -24,11 +24,13 @@ func TestShippedPresets(t *testing.T) {
 		}
 		// 丸めても変わらない = 最初から範囲内
 		again := project.New().ApplySoundPreset(sp)
-		if project.ExtractSoundPreset(again) != sp {
+		got := project.ExtractSoundPreset(again)
+		got.KeepPA = sp.KeepPA
+		if got != sp {
 			t.Errorf("%s: values out of range", info.Name)
 		}
-		// 同梱プリセットは新規既定値(omni / earlyMix=0.5)を使う
-		if sp.Spatial.PaDirectivity != "omni" || sp.Reverb.EarlyMix != 0.5 {
+		// 同梱プリセットはPAの種類を持たず(適用先の値を残す)、ほかの欠けた項目は新規既定値を使う
+		if !sp.KeepPA || sp.Reverb.EarlyMix != 0.25 {
 			t.Errorf("%s: unexpected shipped defaults spatial=%+v reverb=%+v", info.Name, sp.Spatial, sp.Reverb)
 		}
 		// 適用先の部屋属性は常に維持される

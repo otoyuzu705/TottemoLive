@@ -274,10 +274,14 @@
     return !subPhysical && isSubPhysicalOnlyPath(spec.path)
   }
 
-  /** 既定値。残響は会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
+  /** 既定値。残響とメインPAの種類・開き方は会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
   function defaultOf(spec: params.ParamSpec): number | string {
+    const pr = app.venues.find((v) => v.id === app.proj?.venue.preset)
+    if (spec.path.startsWith('spatial.')) {
+      const v = pr ? getPath(pr, spec.path.replace('spatial.', 'pa.')) : undefined
+      if (typeof v === 'number' || typeof v === 'string') return v
+    }
     if (spec.path.startsWith('reverb.')) {
-      const pr = app.venues.find((v) => v.id === app.proj?.venue.preset)
       const v = pr ? getPath(pr, spec.path) : undefined
       if (typeof v === 'number') return v
     }

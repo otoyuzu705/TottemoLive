@@ -726,7 +726,10 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 	// 1b. 詳細ラインアレイ・開き角 4° のように前方にメインが届きにくい設定では客席中央基準が選ばれる
 	pNarrow := p.Clone()
 	pNarrow.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
-	pNarrow.Spatial.ArraySplayDeg = 4
+	pNarrow.Spatial.ArraySplayDeg, pNarrow.Spatial.ArrayCurve = 4, 1
+	for i := range pNarrow.Venue.Speakers {
+		pNarrow.Venue.Speakers[i].AimTiltDeg = -10
+	}
 	sugNarrow, err := SuggestFillGain(pNarrow, arena, -3.0)
 	if err != nil {
 		t.Fatal(err)

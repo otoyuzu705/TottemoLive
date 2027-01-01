@@ -651,3 +651,24 @@ func TestBuildIRHighBandDecreases(t *testing.T) {
 		}
 	}
 }
+
+// PAの種類と開き方は会場と一緒に切り替わり、新規プロジェクトはアリーナの値になる。
+func TestApplySwitchesPASetup(t *testing.T) {
+	arena, _ := Get("arena")
+	p := project.New()
+	if p.Spatial.PASetup() != arena.PA {
+		t.Errorf("new project PA = %+v, want arena %+v", p.Spatial.PASetup(), arena.PA)
+	}
+	for _, pr := range List() {
+		q, err := Apply(p, pr.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.Spatial.PASetup() != pr.PA {
+			t.Errorf("%s: PA = %+v, want %+v", pr.ID, q.Spatial.PASetup(), pr.PA)
+		}
+		if pr.ID != "arena" && pr.PA != project.OmniPASetup() {
+			t.Errorf("%s: PA should stay omni", pr.ID)
+		}
+	}
+}

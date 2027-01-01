@@ -10,7 +10,7 @@ import (
 )
 
 // radiatedProc は、スピーカーから放射された音のモノラル表現(会場の残響を励起する音)を作る処理器。
-// フィルは後期残響の励起に加えない(段階5で扱う)。
+// 指向性と補助による放射エネルギーの違いは、会場IRに掛けるEQ(lateEmissionFIR)で反映する。
 // サブが無効なら バスの左右平均(メインが鳴らないときは無音)。有効なら メインの高域(クロスオーバーより上)の左右平均 +
 // サブの低域(左右の合計のクロスオーバーより下に、サブのレベルを掛けたものの半分)。
 // メインが鳴らないときはメインの高域を、サブが鳴らないときはサブの低域を励起から除く。
@@ -144,7 +144,6 @@ func radiatedMono(bus [][]float32, active bool, sub project.Sub) []float32 {
 }
 
 // reverbProc はスピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む処理器。
-// フィルは後期残響の励起に加えない(段階5で扱う)。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
 // 左右のIRは長さ・分割サイズが同じなので、1つの畳み込み器(周波数領域遅延線を共有、ブロックは並列)で処理する。
 type reverbProc struct {
@@ -157,7 +156,8 @@ func newReverbProc(pp *prepared, ir [][]float32) *reverbProc {
 	p := pp.p
 	sub := p.Sub
 	subOn := subsActive(p)
-	mainOn := mainAudible(p)
+	// 補助も同じ中高域の音を放射する(大きさの違いは会場IRのEQに入っている)
+	mainOn := mainAudible(p) || lateEmissionFor(p).Active
 	subSoundOn := subAudible(p)
 	if !subOn {
 		sub = project.Sub{} // サブが無効なら、サブの設定は残響に影響しない
