@@ -60,8 +60,6 @@ jobs:
         run: |
           go test -tags webkit2_41 ./... -count=1 -timeout 10m
           go vet -tags webkit2_41 ./...
-      - name: Race detector for parallel DSP
-        run: go test -race -short ./internal/dsp ./internal/render -count=1 -timeout 25m
       - name: Install matching Wails CLI
         run: |
           wails_version=$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)
@@ -82,3 +80,44 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  # race 検出は通常の10倍近く遅いので、検証・ビルドと並行する別ジョブに分ける。
+  # render は -run と、その全部を除く -skip で分ける。どの組にも当たらないテストは rest が拾うので、抜けは出ない。
+  race:
+    name: Race detector (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: dsp
+            package: ./internal/dsp
+            filter: ''
+          - name: render heatmap and fill
+            package: ./internal/render
+            filter: -run 'Heatmap|MainSeat|Fill'
+          - name: render array and cache
+            package: ./internal/render
+            filter: -run 'SuggestArray|ArrayCurve|PreviewCache' -skip 'Heatmap|MainSeat|Fill'
+          - name: render rest
+            package: ./internal/render
+            filter: -skip 'Heatmap|MainSeat|Fill|SuggestArray|ArrayCurve|PreviewCache'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Install FFmpeg
+        if: matrix.package == './internal/render'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+      - name: Race detector
+        run: go test -race -short ${{ matrix.package }} ${{ matrix.filter }} -count=1 -timeout 25m
