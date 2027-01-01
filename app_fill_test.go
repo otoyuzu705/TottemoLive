@@ -118,6 +118,13 @@ func TestAppSideArrays(t *testing.T) {
 		t.Fatalf("kinds not kept: both=%d/%d again=%d/%d", nf, count(both, project.FillKindSide),
 			count(again, project.FillKindFront), count(again, project.FillKindSide))
 	}
+	again, err = a.AddDefaultDelaySpeakers(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nd := count(again, project.FillKindDelay); nd < 2 || count(again, project.FillKindFront) != nf || count(again, project.FillKindSide) != 2 {
+		t.Fatalf("delay speakers: %+v", again.Venue.Fills)
+	}
 	// 追加直後の値は、種類ごとの提案と一致する
 	for i, f := range again.Venue.Fills {
 		d, err := a.SuggestFillDelay(again, i)

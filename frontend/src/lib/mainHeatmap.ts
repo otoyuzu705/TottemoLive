@@ -184,7 +184,7 @@ export function parseMainTargetValue(value: string): MainTargetSelection {
   if (value === 'all' || value === '-1') return { kind: 'all' }
   if (value === 'main') return { kind: 'main' }
   if (value === 'fill') return { kind: 'fill' }
-  if (value === 'front' || value === 'side') return { kind: 'fillKind', fillKind: value }
+  if (value === 'front' || value === 'side' || value === 'delay') return { kind: 'fillKind', fillKind: value }
   if (value.startsWith('speaker:')) {
     const id = value.slice('speaker:'.length)
     return id ? { kind: 'speaker', id } : { kind: 'all' }
@@ -198,7 +198,7 @@ export function parseMainTargetValue(value: string): MainTargetSelection {
 
 /**
  * 分布の「対象」選択肢を作る。
- * フィルが無いときは「全台」+各メインスピーカーだけを返す。種類別の選択肢は、2種類とも置いたときだけ出す。
+ * フィルが無いときは「全台」+各メインスピーカーだけを返す。種類別の選択肢は、2種類以上置いたときだけ出す。
  * 値には番号でなく ID を使い、削除・並べ替えでも別の台を指さないようにする。
  */
 export function buildMainTargetOptions(
@@ -262,9 +262,9 @@ export function sanitizeMainTarget(
     return fillList.some((f) => f.id === sel.id) ? sel : { kind: 'all' }
   }
   if (sel.kind === 'fillKind') {
-    // 選んだ種類が無くなったら全台へ、もう一方だけが無くなったら同じ範囲の「補助だけ」へ戻す
+    // 選んだ種類が無くなったら全台へ、ほかの種類が無くなったら同じ範囲の「補助だけ」へ戻す
     if (!fillList.some((f) => fillKindOf(f) === sel.fillKind)) return { kind: 'all' }
-    return FILL_KINDS.every((k) => fillList.some((f) => fillKindOf(f) === k.kind)) ? sel : { kind: 'fill' }
+    return fillList.some((f) => fillKindOf(f) !== sel.fillKind) ? sel : { kind: 'fill' }
   }
   return sel
 }
@@ -618,7 +618,7 @@ function mainCommonProjectKeyParts(
     targetKeyPart = 'main'
   } else if (target === 'fill') {
     targetKeyPart = ['fillAll', fills.map(fillKeyTuple)]
-  } else if (target === 'front' || target === 'side') {
+  } else if (target === 'front' || target === 'side' || target === 'delay') {
     targetKeyPart = ['fillAll', fills.filter((f) => fillKindOf(f) === target).map(fillKeyTuple)]
   } else if (req.speakerIndex >= 0) {
     targetKeyPart = ['spk', req.speakerIndex]

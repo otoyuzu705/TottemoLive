@@ -40,10 +40,17 @@ type FillGainSuggestion struct {
 // DefaultSideArrayTargetRelDb は DefaultSideArrays・音量提案で使うサイドアレイの目標レベル差(dB、基準メイン比)。
 const DefaultSideArrayTargetRelDb = -3.0
 
+// DefaultDelayTargetRelDb は DefaultDelaySpeakers・音量提案で使うディレイスピーカーの目標レベル差(dB、基準メイン比)。
+// 後方が大きくなりすぎず、音がステージから来る感覚を保てるように、ほかの補助より控えめにする。
+const DefaultDelayTargetRelDb = -6.0
+
 // fillGainRefPointsFor は種類ごとの音量提案の代表席を返す。
 func fillGainRefPointsFor(pr venue.Preset, kind string, fills []project.Fill) [][3]float64 {
-	if kind == project.FillKindSide {
+	switch kind {
+	case project.FillKindSide:
 		return venue.SideArrayRefPoints(pr, fills)
+	case project.FillKindDelay:
+		return venue.DelayRefPoints(pr, fills)
 	}
 	return fillGainRefPoints(pr, fills)
 }
@@ -82,7 +89,7 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 
 // SuggestFillGainFor は種類 kind の補助スピーカー全台に共通のゲイン(dB)を提案する。ほかの種類の補助は計算に入れない。
 // 代表席は、front ではフィル間の中央線と各フィルの正面(奥行きは 5 m と客席の前方 15% の小さいほう)、
-// side では客席の左右端寄り(venue.SideArrayRefPoints)。耳の高さはどちらも 1.2 m。代表席で、
+// side では客席の左右端寄り(venue.SideArrayRefPoints)、delay では各スピーカーの後ろ側の席(venue.DelayRefPoints)。耳の高さはどれも 1.2 m。代表席で、
 // 1〜4 kHz の 1/3 オクターブ帯域の平均パワーについて、フィルの合計が
 // 「代表席でのメインの合計 + targetRelDb」と「客席中央でのメイン全台の合計 + targetRelDb」の大きいほうに
 // なるように決める(計算は main_heatmap.go と同じ spatial.DirectBandModel / uncorrelated 規則、
@@ -91,7 +98,7 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 func SuggestFillGainFor(p project.Project, pr venue.Preset, kind string, targetRelDb float64) (FillGainSuggestion, error) {
 	p = p.Clone()
 	p.Normalize()
-	if kind != project.FillKindFront && kind != project.FillKindSide {
+	if kind != project.FillKindFront && kind != project.FillKindSide && kind != project.FillKindDelay {
 		return FillGainSuggestion{}, fmt.Errorf("render: unknown fill kind %q", kind)
 	}
 	p.Venue.Fills = project.FillsOfKind(p.Venue.Fills, kind)
@@ -274,6 +281,27 @@ func DefaultSideArrays(p project.Project, pr venue.Preset) []project.Fill {
 	return sides
 }
 
+// DefaultDelaySpeakers は現在のプロジェクト p と会場プリセット pr に対するディレイスピーカーの初期配置を返す。
+// 配置と遅延は venue.DefaultDelayLayout、全台共通のゲインは SuggestFillGainFor(delay, -6) の提案値。
+// 標準の会場プリセットおよび引数の p は変更しない。
+func DefaultDelaySpeakers(p project.Project, pr venue.Preset) []project.Fill {
+	tmp := p.Clone()
+	tmp.Normalize()
+	if len(tmp.Venue.Speakers) == 0 {
+		tmp.Venue.Speakers = append([]project.Speaker(nil), pr.Speakers...)
+	}
+	delays := venue.DefaultDelayLayout(pr, tmp.Venue.Speakers)
+	tmp.Venue.Fills = delays
+	gain := defaultFrontFillFallbackGainDb
+	if sug, err := SuggestFillGainFor(tmp, pr, project.FillKindDelay, DefaultDelayTargetRelDb); err == nil {
+		gain = sug.GainDb
+	}
+	for i := range delays {
+		delays[i].GainDb = gain
+	}
+	return delays
+}
+
 // mainAudible はメインPAが現在のミュート/Solo設定で鳴るかを返す。
 func mainAudible(p project.Project) bool {
 	if len(p.Venue.Speakers) == 0 {
@@ -299,11 +327,14 @@ func subAudible(p project.Project) bool {
 }
 
 // fillAudible はフィル f が現在のミュート/Solo設定で鳴るかを返す。
-// 自分の種類の Solo(front は "fill"、side は "side")のときはミュートより優先し、他の系統の Solo のときは鳴らない。
+// 自分の種類の Solo(front は "fill"、side は "side"、delay は "delay")のときはミュートより優先し、他の系統の Solo のときは鳴らない。
 func fillAudible(v project.Venue, f project.Fill) bool {
 	if v.Solo != project.SoloNone {
-		if f.Kind == project.FillKindSide {
+		switch f.Kind {
+		case project.FillKindSide:
 			return v.Solo == project.SoloSide
+		case project.FillKindDelay:
+			return v.Solo == project.SoloDelay
 		}
 		return v.Solo == project.SoloFill
 	}

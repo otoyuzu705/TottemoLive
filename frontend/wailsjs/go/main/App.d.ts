@@ -9,6 +9,8 @@ import {render} from '../models';
 
 export function AddAudioFiles(arg1:Array<string>):Promise<Array<main.SourceInfo>>;
 
+export function AddDefaultDelaySpeakers(arg1:project.Project):Promise<project.Project>;
+
 export function AddDefaultFrontFills(arg1:project.Project):Promise<project.Project>;
 
 export function AddDefaultSideArrays(arg1:project.Project):Promise<project.Project>;

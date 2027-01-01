@@ -9,7 +9,7 @@ import {
   type Rect,
   type ViewBounds,
 } from './subHandles.ts'
-import { FILL_STAGE_DEPTH, FILL_Z_MIN, fillKindOf } from './fills.ts'
+import { FILL_STAGE_DEPTH, FILL_Z_MIN, fillKindOf, fillKindShort } from './fills.ts'
 
 // VenueMap.svelte の上面図 SVG と共有するフィル図形寸法(unit 倍率)
 export const FILL_SHAPE_W_UNITS = 1.9
@@ -228,7 +228,7 @@ export function groupSideFills<T extends SideFillLike>(fills: readonly T[], eps 
   }
   for (const g of groups) {
     g.names = g.fills.map((f) => f.id).join('/')
-    g.label = g.fills.length > 1 ? `${fillKindOf(g.fills[0]) === 'side' ? 'サイド' : 'FF'}×${g.fills.length} ${g.z.toFixed(1)}m` : `${g.names} ${g.z.toFixed(1)}m`
+    g.label = g.fills.length > 1 ? `${fillKindShort(g.fills[0])}×${g.fills.length} ${g.z.toFixed(1)}m` : `${g.names} ${g.z.toFixed(1)}m`
   }
   return groups
 }

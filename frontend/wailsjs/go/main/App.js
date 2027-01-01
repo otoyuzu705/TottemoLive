@@ -6,6 +6,10 @@ export function AddAudioFiles(arg1) {
   return window['go']['main']['App']['AddAudioFiles'](arg1);
 }
 
+export function AddDefaultDelaySpeakers(arg1) {
+  return window['go']['main']['App']['AddDefaultDelaySpeakers'](arg1);
+}
+
 export function AddDefaultFrontFills(arg1) {
   return window['go']['main']['App']['AddDefaultFrontFills'](arg1);
 }

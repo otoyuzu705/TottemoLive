@@ -22,7 +22,8 @@ import {
   computeFillMinusMainDb,
   fillLayoutKey,
   fillsOfKind,
-  getSideCoverageHint,
+  getCoverageHint,
+  sanitizeVenueSolo,
   replaceFillsOfKind,
   getFillDelayWarnings,
   getFillLoudWarning,
@@ -156,11 +157,11 @@ test('delay and loudness warnings trigger at exact thresholds', () => {
   assert.ok(negW[0].message.includes('4.2'))
 
   // Capped
-  const cap = { delayMs: 200, rawDelayMs: 215.5, shortfallMs: 0, negative: false, capped: true }
-  const capW = getFillDelayWarnings(200, cap)
+  const cap = { delayMs: FILL_DELAY_MAX, rawDelayMs: 515.5, shortfallMs: 0, negative: false, capped: true }
+  const capW = getFillDelayWarnings(FILL_DELAY_MAX, cap)
   assert.equal(capW.length, 1)
   assert.equal(capW[0].kind, 'capped')
-  assert.ok(capW[0].message.includes('200'))
+  assert.ok(capW[0].message.includes('500'))
 
   // Loudness > 6 dB (uses Go-computed currentFillMinusMainDb / hasCurrentFillDb)
   const gainSug = {
@@ -265,7 +266,25 @@ test('side array loudness is judged against the suggestion, and coverage hint us
   const sug = { gainDb: 6, rawGainDb: 6, capped: false, mainDb: -8, centerMainDb: 0, fillZeroDb: -9, fillMinusMainDb: 5, currentFillMinusMainDb: 11, hasCurrentFillDb: true }
   assert.equal(getFillLoudWarning(sug, 'side'), '')
   assert.notEqual(getFillLoudWarning({ ...sug, currentFillMinusMainDb: 11.5 }, 'side'), '')
-  assert.equal(getSideCoverageHint(sug), '')
-  assert.notEqual(getSideCoverageHint({ ...sug, mainDb: -3.4 }), '')
-  assert.equal(getSideCoverageHint(null), '')
+  assert.equal(getCoverageHint(sug, 'side'), '')
+  assert.notEqual(getCoverageHint({ ...sug, mainDb: -3.4 }, 'side'), '')
+  assert.equal(getCoverageHint(null, 'side'), '')
+})
+
+test('delay speakers are a separate kind', () => {
+  const ff = sampleFill({ id: 'FF1', kind: 'front' })
+  const sl = sampleFill({ id: 'SL', kind: 'side' })
+  const dl = sampleFill({ id: 'DL1', kind: 'delay' })
+  assert.deepEqual(replaceFillsOfKind([ff, dl], 'side', [sl]).map((f) => f.id), ['FF1', 'SL', 'DL1'])
+  const venue = { speakers: [{ x: 0, y: 0, z: 5 }], fills: [ff, sl, dl] }
+  assert.deepEqual(venue.fills.map((f) => isFillAudible({ ...venue, solo: 'delay' }, f)), [false, false, true])
+  assert.equal(isFillAudible({ ...venue, solo: 'fill' }, dl), false)
+  assert.equal(sanitizeVenueSolo('delay'), 'delay')
+
+  const sug = { gainDb: 0, rawGainDb: 0, capped: false, mainDb: -6, centerMainDb: 0, fillZeroDb: -6, fillMinusMainDb: 0, currentFillMinusMainDb: 7, hasCurrentFillDb: true }
+  assert.notEqual(getFillLoudWarning(sug, 'delay'), '')
+  assert.equal(getFillLoudWarning({ ...sug, currentFillMinusMainDb: 5 }, 'delay'), '')
+  assert.equal(getCoverageHint(sug, 'delay'), '')
+  assert.notEqual(getCoverageHint({ ...sug, mainDb: -2 }, 'delay'), '')
+  assert.equal(getCoverageHint({ ...sug, mainDb: -2 }, 'front'), '')
 })

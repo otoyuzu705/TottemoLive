@@ -135,8 +135,8 @@ func TestFillNormalize(t *testing.T) {
 	if f0.X != 0 || f0.Y != 0 || f0.Z != 0 || f0.AimYawDeg != 0 || f0.AimTiltDeg != 0 {
 		t.Errorf("f0 non-finite coords/aim not reset: %+v", f0)
 	}
-	if f0.GainDb != -40 || f0.DelayMs != 200 {
-		t.Errorf("f0 gain/delay clamp = %v/%v, want -40/200", f0.GainDb, f0.DelayMs)
+	if f0.GainDb != -40 || f0.DelayMs != project.FillDelayMaxMs {
+		t.Errorf("f0 gain/delay clamp = %v/%v, want -40/max", f0.GainDb, f0.DelayMs)
 	}
 	if f0.LowCutHz != 120 || f0.HorizDeg != 100 || f0.VertDeg != 60 {
 		t.Errorf("f0 zero defaults = %v/%v/%v, want 120/100/60", f0.LowCutHz, f0.HorizDeg, f0.VertDeg)
