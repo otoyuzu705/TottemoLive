@@ -13,6 +13,7 @@ import (
 
 // 先行プレビューの窓は、曲全体の同じ範囲と(ラウドネスの推定の誤差を除いて)同じ音になる。
 func TestPreviewWindowMatchesFull(t *testing.T) {
+	t.Parallel()
 	// 空気吸収の補正が有効でも、窓は同じ会場IR(補正入り)を通る
 	for _, comp := range []float64{0, 0.5} {
 		t.Run(fmt.Sprintf("airCompensation=%v", comp), func(t *testing.T) { checkWindowMatchesFull(t, comp) })
@@ -83,6 +84,7 @@ func checkWindowMatchesFull(t *testing.T, airComp float64) {
 
 // 窓の処理は、続く曲全体の処理のPA段を再利用できる(デコード・PAをやり直さない)。
 func TestPreviewWindowSharesPAStage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := testProject(makeSource(t, dir))
 	e := newTestEngine(t)
@@ -104,6 +106,7 @@ func TestPreviewWindowSharesPAStage(t *testing.T) {
 // 長い曲(音量が時間とともに変わる)でも、窓のラウドネスの推定が曲の位置に依らず 1.5 dB 以内に収まる
 // (既定値で最大 1.15 dB。直接音の多い既定値にする前は 0.93 dB)。
 func TestPreviewWindowLoudnessOnLongSong(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := testProject(makeSource(t, dir)) // ffmpegの有無の確認
 	long := filepath.Join(dir, "long.wav")

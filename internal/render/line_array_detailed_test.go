@@ -90,6 +90,7 @@ func TestSaveLoadLineArrayDetailedAndLegacy(t *testing.T) {
 }
 
 func TestPreviewCacheInvalidationLineArrayDetailed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := project.New()
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
@@ -117,6 +118,7 @@ func TestPreviewCacheInvalidationLineArrayDetailed(t *testing.T) {
 }
 
 func TestLineArrayDetailedRenderAndPreview(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := project.New()
 	p.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}

@@ -18,6 +18,21 @@ func withProcs(t *testing.T, n int, f func()) {
 
 var parallelProcs = []int{1, 2, 3, 16}
 
+// distinctChunks は sizes から、長さ n の入力の分け方が同じになる重複を除く。
+// n 以上の大きさはどれも「全体で1つ」で同じ計算になるので、最初の1つだけ残す。
+func distinctChunks(n int, sizes []int) []int {
+	var out []int
+	whole := false
+	for _, size := range sizes {
+		if size < 1 || (size >= n && whole) {
+			continue
+		}
+		whole = whole || size >= n
+		out = append(out, size)
+	}
+	return out
+}
+
 func TestParallelForCoversRange(t *testing.T) {
 	for _, procs := range parallelProcs {
 		withProcs(t, procs, func() {
@@ -131,6 +146,10 @@ func TestStreamConvolverLongParallelMatchesRef(t *testing.T) {
 			ns, procsList, sizes = []int{0, 1, B - 1, B, 2*B + 1, 100001}, []int{1, 3}, []int{B - 1, 65536}
 		}
 		for _, n := range ns {
+			procsList, sizes := procsList, sizes
+			if n > 150000 { // 長い入力は、1回の Process に多数のブロックが入る大きいチャンクだけ。細かいチャンクは短い入力で確かめる
+				procsList, sizes = []int{1, 16}, []int{65536, 200000}
+			}
 			x := randSignal(rng, n)
 			want := make([][]float32, len(irs))
 			for i, ir := range irs {
@@ -142,10 +161,7 @@ func TestStreamConvolverLongParallelMatchesRef(t *testing.T) {
 			}
 			for _, procs := range procsList {
 				withProcs(t, procs, func() {
-					for _, size := range sizes {
-						if size < 1 || (size == 1000 && n > 150000) {
-							continue
-						}
+					for _, size := range distinctChunks(n, sizes) {
 						outs := streamAll(NewStreamConvolver(irs...), x, size, len(irs))
 						for i := range irs {
 							if j, ok := equalF32(outs[i], want[i]); !ok {
@@ -224,8 +240,8 @@ func TestStreamConvolverShortParallelMatchesRef(t *testing.T) {
 			}
 			for _, procs := range parallelProcs {
 				withProcs(t, procs, func() {
-					for _, size := range []int{1000, B - 1, B, B + 1, 65536, 200000} {
-						if size < 1 || (size == 1000 && n > 70000) {
+					for _, size := range distinctChunks(n, []int{1000, B - 1, B, B + 1, 65536, 200000}) {
+						if size == 1000 && n > 70000 {
 							continue
 						}
 						outs := streamAll(NewStreamConvolver(irs...), x, size, len(irs))

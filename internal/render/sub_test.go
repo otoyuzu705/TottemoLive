@@ -277,6 +277,7 @@ func TestSubAffectsReverbOnlyWhenEnabled(t *testing.T) {
 // 同じ曲を音量だけ変えた2つの音源は、PA入力のレベル合わせがオンなら、ほぼ同じ音になる(プリセットが曲のマスターの音量に依らない)。
 // オフだと、コンプ・歪みの効き方が違うので別の音になる。
 func TestAutoLevelMakesPAIndependentOfSourceLevel(t *testing.T) {
+	t.Parallel()
 	if !audio.Available() {
 		t.Skip("ffmpeg がないためスキップ")
 	}

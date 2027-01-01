@@ -13,6 +13,7 @@ import (
 
 // Phase 1 / Phase 2 の全パラメーターが、正しいキャッシュ段だけを再計算させること。
 func TestPreviewCacheInvalidationPhase12(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := project.New()
 	if base.Spatial.PaDirectivity != spatial.DirectivityOmni {

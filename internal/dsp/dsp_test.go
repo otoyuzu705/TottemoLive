@@ -258,6 +258,7 @@ func TestLUFSOfSine(t *testing.T) {
 }
 
 func TestTruePeakLimit(t *testing.T) {
+	t.Parallel()
 	const sr = 48000
 	// サンプル間ピークが出る周波数・位相の大振幅信号
 	x := sine(11025, 2.0, sr, sr)
@@ -420,6 +421,7 @@ func TestTruePeakLimitEdges(t *testing.T) {
 
 // 帯域いっぱいのノイズ(振幅1.5という極端な入力)でも、上限を約1 dB以内で守る(粗い推定だけだと約1.9 dB超えた)。
 func TestTruePeakLimitNoise(t *testing.T) {
+	t.Parallel()
 	const sr = 48000
 	rng := rand.New(rand.NewSource(5))
 	x := make([]float32, sr)

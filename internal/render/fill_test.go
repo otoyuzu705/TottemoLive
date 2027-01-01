@@ -504,6 +504,7 @@ func TestFillEarlyArrivalGainLowCutLR(t *testing.T) {
 
 // フィルあり(200 ms 遅延含む)でチャンク不変性と窓プレビューの一致を確かめる。
 func TestFillChunkInvarianceAndPreviewWindow(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := testProject(makeSource(t, dir))
 	arena, _ := venue.Get("arena")
@@ -566,6 +567,7 @@ func TestFillChunkInvarianceAndPreviewWindow(t *testing.T) {
 
 // どれも鳴らない場合(全ミュート、サブ無効で Solo=sub、フィル空で Solo=fill)にクラッシュ・NaN・無限ループを起こさない。
 func TestNothingAudible(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := makeSource(t, dir)
 	cases := []struct {
@@ -620,6 +622,7 @@ func TestNothingAudible(t *testing.T) {
 
 // フィルの各フィールド・ミュート・Solo で必要なキャッシュ段だけが変わる。
 func TestPreviewCacheInvalidationFills(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := testProject(makeSource(t, dir))
 	base.Venue.Preset = "livehouse"
@@ -677,6 +680,7 @@ func TestPreviewCacheInvalidationFills(t *testing.T) {
 
 // アリーナの前方中央 5 m で既定のフロントフィルを足す前後の 1k / 4k / 8k の直接音レベルを計測する。
 func TestMeasureArenaFrontCenter5m(t *testing.T) {
+	skipUnlessLong(t)
 	arena, _ := venue.Get("arena")
 	for _, dirMode := range []string{spatial.DirectivityOmni, spatial.DirectivityHorn} {
 		t.Run(dirMode, func(t *testing.T) {

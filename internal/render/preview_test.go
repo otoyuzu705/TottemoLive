@@ -17,6 +17,7 @@ func computed(e *Engine) map[string]int {
 
 // 変更したパラメーターが読まれる段から下流だけが再計算される。
 func TestPreviewCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := testProject(makeSource(t, dir))
 	base.Venue.Preset = "livehouse"
@@ -68,10 +69,11 @@ type invalidationCase struct {
 }
 
 // runInvalidationCases は、base でプレビューした後に各ケースの変更を加えて再プレビューし、再計算された段が期待どおりか確かめる。
+// エンジンは全ケースで共有し、ケースごとに base へ戻してから変更する(前のケースで変わった段だけが作り直されるので、毎回新しいエンジンで始めるより速い)。
 func runInvalidationCases(t *testing.T, base project.Project, cases []invalidationCase) {
+	e := newTestEngine(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newTestEngine(t)
 			if _, err := e.Preview(context.Background(), base, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -98,6 +100,7 @@ func runInvalidationCases(t *testing.T, base project.Project, cases []invalidati
 
 // kemar では headShadow が音に効かないので、変えても直接音のキャッシュを再計算しない。
 func TestPreviewCacheHeadShadowKemar(t *testing.T) {
+	t.Parallel()
 	base := testProject(makeSource(t, t.TempDir()))
 	base.Venue.Preset = "livehouse"
 	base.Spatial.HrirSet = "kemar"
@@ -110,6 +113,7 @@ func TestPreviewCacheHeadShadowKemar(t *testing.T) {
 
 // 空気吸収の補正が有効な状態では、補正の設定・吸収の倍率・スピーカー位置が残響にも効き、座席は直接音だけに効く。
 func TestPreviewCacheInvalidationAirComp(t *testing.T) {
+	t.Parallel()
 	base := testProject(makeSource(t, t.TempDir()))
 	base.Venue.Preset = "livehouse"
 	base.Spatial.AirCompensation = 0.5

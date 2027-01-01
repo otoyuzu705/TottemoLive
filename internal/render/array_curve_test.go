@@ -121,6 +121,7 @@ func TestArrayCurveParamsAndLegacy(t *testing.T) {
 }
 
 func TestArrayCurveCacheKeyIsolation(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := project.New()
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
@@ -169,6 +170,7 @@ func TestArrayCurveRenderBitIdentityMissingVs1(t *testing.T) {
 }
 
 func TestMainHeatmapMatchesPlaybackJCurve(t *testing.T) {
+	t.Parallel()
 	p := project.New()
 	p, _ = venue.Apply(p, "arena")
 	p.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
@@ -594,21 +596,18 @@ func TestSuggestArrayCenterLevelFloor(t *testing.T) {
 			}
 		}
 	} else {
-		// 代表組(指摘された arena 素子2・2.4m を必ず含む)
+		// 代表組(指摘された arena 素子2・2.4m を必ず含む)。
+		// 素子8・2.4m は TestSuggestArrayAllVenuesTiming が全会場で同じ条件(中央の低下・角度)を確かめるので、ここでは繰り返さない
 		combos = []combo{
 			{"club", 2, 1.0},
-			{"club", 8, 2.4},
 			{"livehouse", 3, 2.4},
 			{"hall", 2, 2.4},
 			{"hall", 16, 5.0},
 			{"arena", 2, 2.4},
 			{"arena", 3, 1.0},
-			{"arena", 8, 2.4},
 			{"arena", 16, 5.0},
 			{"outdoor", 2, 5.0},
-			{"outdoor", 8, 2.4},
 			{"dome", 2, 2.4},
-			{"dome", 8, 2.4},
 		}
 	}
 	for _, tc := range combos {
@@ -931,6 +930,7 @@ func TestSuggestArrayExhaustiveComparison(t *testing.T) {
 // (3) 提案のJカーブ
 // の3つを左右別々の音・耳の高さ1.2m・1k/2k/4k/8k Hz で記録する。
 func TestRecordArrayCurveComparison(t *testing.T) {
+	skipUnlessLong(t)
 	bands := []float64{1000, 2000, 4000, 8000}
 	for _, id := range []string{"arena", "dome", "outdoor"} {
 		pr, _ := venue.Get(id)
