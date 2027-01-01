@@ -37,6 +37,7 @@ func sameAudio(t *testing.T, name string, a, b *Result) {
 
 // キャッシュに当たった段(スプールから読む)を使った結果は、キャッシュなしで一から計算した結果と同じ。
 func TestCachedStagesMatchFreshRender(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	base := synthTwoProject()
 	e := synthEngine(t, 0)

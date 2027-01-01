@@ -186,6 +186,7 @@ func playbackPowersFromSpeakerFeed(nSpk int, resps [][]float32, hz float64, fft 
 }
 
 func TestMainHeatmapMatchesPlayback(t *testing.T) {
+	t.Parallel()
 	// 11x11 格子にして x=-40%..+40%, y=10%..90% の代表点をぴったり格子上に載せる
 	const cols, rows = 11, 11
 	modes := []string{
@@ -489,6 +490,7 @@ func TestMainHeatmapGridMatchesPlayback(t *testing.T) {
 }
 
 func TestMainSeatMatchesPlaybackNearCenterAndNotches(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	type seatDef struct {
 		label string
@@ -976,6 +978,7 @@ func TestMainHeatmapValidationAndSafety(t *testing.T) {
 }
 
 func TestMainHeatmapRecordStandardVenues(t *testing.T) {
+	skipUnlessLong(t)
 	// 21x21 格子: x=±40% は c=2,18、y=15%/50%/90% は r=3,10,18 (20分割=5%刻み)
 	const cols, rows = 21, 21
 	type seat struct {

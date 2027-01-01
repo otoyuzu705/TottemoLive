@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,14 @@ import (
 	"tottemolive/internal/audio"
 	"tottemolive/internal/project"
 )
+
+// skipUnlessLong は、TOTTEMOLIVE_LONG_TESTS=1 のときだけ動かすテスト(docs に載せる測定値の記録など、判定を持たないもの)を飛ばす。
+func skipUnlessLong(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TOTTEMOLIVE_LONG_TESTS") == "" {
+		t.Skip("TOTTEMOLIVE_LONG_TESTS=1 のときだけ実行する")
+	}
+}
 
 // makeTwoSources は、長さもチャンネル数も違う2つの音源(ステレオ3.0秒、モノ2.2秒)をffmpegで作る。
 func makeTwoSources(t *testing.T) (stereo, mono string) {

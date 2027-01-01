@@ -63,6 +63,7 @@ func renderDirectProcImpulsePowers(t *testing.T, p project.Project, pr venue.Pre
 // TestMainHeatmapAndSeatWithFillsMatchPlayback は directProc(単位インパルス HRIR)の応答と
 // MainHeatmapFor / MainSeatLevelFor(フィルあり、LR4・ゲイン・入力選択・遅延 0..200 ms)を照合する。
 func TestMainHeatmapAndSeatWithFillsMatchPlayback(t *testing.T) {
+	t.Parallel()
 	const cols, rows = 11, 11
 	const nFFT = 32768
 	fft := fourier.NewFFT(nFFT)
@@ -328,6 +329,7 @@ func renderDirectProcImpulsePowersWithSub(t *testing.T, p project.Project, pr ve
 // 0 dB 基準・フィル無し・メインだけ・鳴るフィル0台が従来どおりビット一致すること、
 // さらにステージ端(近距離 FIR 群遅延クランプ)の席でも再生と一致することを確かめる。
 func TestMainHeatmapWithFillsSubCrossoverMatchesPlayback(t *testing.T) {
+	t.Parallel()
 	const cols, rows = 15, 15
 	const nFFT = 32768
 	fft := fourier.NewFFT(nFFT)
@@ -859,6 +861,7 @@ func TestSuggestFillGainAndDefaultFrontFills(t *testing.T) {
 // TestFillTableVenuesAndDirectivity はアリーナ・ドーム・ホール・クラブ × omni/line-array-detailed の
 // 前方(5m・15%)・中央・後方で既定フィル追加前後の帯域レベル(1k/2k/4k/8k)と到達時間差・レベル差を出力する。
 func TestFillTableVenuesAndDirectivity(t *testing.T) {
+	skipUnlessLong(t)
 	venues := []string{"arena", "dome", "hall", "club"}
 	modes := []string{spatial.DirectivityOmni, spatial.DirectivityLineArrayDetailed}
 	bands := []float64{1000, 2000, 4000, 8000}
