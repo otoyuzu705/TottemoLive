@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"math"
 	"testing"
 
@@ -74,6 +75,70 @@ func TestLateSubEmission(t *testing.T) {
 		mut(&q)
 		if lateSubEmissionFor(q, pr).Active {
 			t.Errorf("%s: must be inactive", name)
+		}
+	}
+}
+
+// 標準のカーディオイドで、反映が会場IRに実際に掛かり、時刻はずれず、低域だけが変わる。
+func TestReverbIRSubCoupling(t *testing.T) {
+	t.Parallel()
+	irFor := func(coupling float64) []float32 {
+		p := emissionProject(t)
+		p.Reverb.SubCoupling = coupling
+		pp, err := prepare(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ir, err := reverbIR(context.Background(), pp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ir[0]
+	}
+	off, on := irFor(0), irFor(1)
+	if len(off) != len(on) {
+		t.Fatalf("length %d vs %d", len(on), len(off))
+	}
+	// 1/3オクターブ帯域のエネルギーの差
+	diff := func(f float64) float64 {
+		var a, b float64
+		for k := -8; k <= 8; k++ {
+			g := f * math.Pow(2, float64(k)/48)
+			a += math.Pow(10, firGainDb(off, g)/10)
+			b += math.Pow(10, firGainDb(on, g)/10)
+		}
+		return 10 * math.Log10(b/a)
+	}
+	pr, _ := venue.Get("arena")
+	fir := lateSubEmissionFIR(lateSubEmissionFor(emissionProject(t), pr))
+	if d, want := diff(50), firGainDb(fir, 50); math.Abs(d-want) > 0.7 || d > -3 {
+		t.Errorf("50 Hz: %.2f dB, want %.2f", d, want)
+	}
+	if d := diff(1000); math.Abs(d) > 0.1 {
+		t.Errorf("1 kHz: %.2f dB, want 0", d)
+	}
+	// 中高域は変わらないので、ずれが無ければ相関は 1 に近い
+	var xy, xx, yy float64
+	for i := range off {
+		x, y := float64(off[i]), float64(on[i])
+		xy, xx, yy = xy+x*y, xx+x*x, yy+y*y
+	}
+	if c := xy / math.Sqrt(xx*yy); c < 0.95 {
+		t.Errorf("IR correlation %.3f: the group delay is not compensated", c)
+	}
+}
+
+// FIRは、低域の目標の細かい形まで追う。
+func TestLateSubEmissionFIRFollowsTarget(t *testing.T) {
+	t.Parallel()
+	p := emissionProject(t)
+	p.Venue.Solo = project.SoloSub // サブだけなら、目標は放射エネルギーの倍率そのもの
+	pr, _ := venue.Get("arena")
+	e := lateSubEmissionFor(p, pr)
+	fir := lateSubEmissionFIR(e)
+	for f := 25.0; f <= 100; f += 2.5 {
+		if got, want := firGainDb(fir, f), 10*math.Log10(e.powerAt(f)); math.Abs(got-want) > 0.6 {
+			t.Errorf("%g Hz: %.2f dB, want %.2f", f, got, want)
 		}
 	}
 }

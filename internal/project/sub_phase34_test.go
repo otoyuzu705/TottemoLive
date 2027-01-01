@@ -47,7 +47,7 @@ func TestSubPhase34ClampAndLegacyParse(t *testing.T) {
 	p.Venue.Subs[1].SubGainDb = 20
 	p.Normalize()
 
-	if p.Sub.Model != project.SubModelPhysical || p.Sub.Alignment != project.SubAlignManual {
+	if p.Sub.Model != project.SubModelClassic || p.Sub.Alignment != project.SubAlignFOH {
 		t.Errorf("invalid enums not reset: %+v", p.Sub)
 	}
 	if p.Sub.ReflectionMix != 1 || p.Sub.ModeMix != 0 {

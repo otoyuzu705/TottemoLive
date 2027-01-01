@@ -95,6 +95,18 @@ export function isSubPhysicalOnlyPath(path: string): boolean {
   return SUB_PHYSICAL_ONLY_PATHS.has(path)
 }
 
+/**
+ * 今のサブの並びに合う音響モデル・時間合わせの既定値。
+ * 極性・遅延・個別ゲインを持つ配置(カーディオイドなど)は、それを使う physical / manual。
+ * 持たない配置は、自動で時間が合う classic / foh(manual にすると、メインとの時間合わせが無くなる)。
+ */
+export function subSetupDefaultFor(
+  subs: readonly Pick<SubSpeakerState, 'subPolarity' | 'subDelayMs' | 'subGainDb'>[] | null | undefined,
+): { model: SubModel; alignment: SubAlignment } {
+  const perUnit = (subs ?? []).some((s) => subPolarityOf(s) === 'inverted' || subDelayOf(s) !== 0 || subGainOf(s) !== 0)
+  return perUnit ? { model: 'physical', alignment: 'manual' } : { model: 'classic', alignment: 'foh' }
+}
+
 export function subDefaultForPath(path: string): string | number | undefined {
   switch (path) {
     case 'sub.model':

@@ -5,7 +5,7 @@
   import { app } from './store.svelte'
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
-  import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath } from './subArray'
+  import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath, subSetupDefaultFor } from './subArray'
   import { createDebouncedLatest } from './subHeatmap'
   import {
     SUB_TIMING_DEBOUNCE_MS,
@@ -274,17 +274,16 @@
     return !subPhysical && isSubPhysicalOnlyPath(spec.path)
   }
 
-  /** 既定値。残響とメインPAの種類・開き方、サブの音響モデル・時間合わせは会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
+  /** 既定値。残響とメインPAの種類・開き方は会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
   function defaultOf(spec: params.ParamSpec): number | string {
     const pr = app.venues.find((v) => v.id === app.proj?.venue.preset)
     if (spec.path.startsWith('spatial.')) {
       const v = pr ? getPath(pr, spec.path.replace('spatial.', 'pa.')) : undefined
       if (typeof v === 'number' || typeof v === 'string') return v
     }
-    if (spec.path === 'sub.model' || spec.path === 'sub.alignment') {
-      const v = pr ? getPath(pr, spec.path.replace('sub.', 'subSetup.')) : undefined
-      if (typeof v === 'string') return v
-    }
+    // ↺ はサブの配置を戻さないので、会場ではなく今の並びに合う値にする
+    if (spec.path === 'sub.model') return subSetupDefaultFor(app.proj?.venue.subs).model
+    if (spec.path === 'sub.alignment') return subSetupDefaultFor(app.proj?.venue.subs).alignment
     if (spec.path.startsWith('reverb.')) {
       const v = pr ? getPath(pr, spec.path) : undefined
       if (typeof v === 'number') return v

@@ -5,6 +5,7 @@ import "math"
 const (
 	// 低域(約12 Hz刻み)を分けられる長さ。
 	subEmissionFIRTaps = 4095
+	subEmissionGrid    = 16384
 	// SubEmissionGroupDelay は SubEmissionFIR の群遅延(サンプル)。
 	SubEmissionGroupDelay = (subEmissionFIRTaps - 1) / 2
 )
@@ -40,5 +41,5 @@ func SubRadiatedPower(subs []SubUnit, sr int, f float64) float64 {
 
 // SubEmissionFIR は振幅 magAt(f) を持つ線形位相FIR(群遅延 SubEmissionGroupDelay)。低域の残響の励起に掛ける。
 func SubEmissionFIR(sr int, magAt func(f float64) float64) []float32 {
-	return designFIRMag(sr, subEmissionFIRTaps, false, func(_ int, f float64) float64 { return magAt(f) })
+	return designFIRMagGrid(sr, subEmissionFIRTaps, subEmissionGrid, false, func(_ int, f float64) float64 { return magAt(f) })
 }
