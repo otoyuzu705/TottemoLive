@@ -102,13 +102,13 @@ func TestPreviewCacheInvalidationLineArrayDetailed(t *testing.T) {
 	base.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
 
 	runInvalidationCases(t, base, []invalidationCase{
-		{"paDirectivity detailed->line-array", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityLineArray }, []string{"direct", "early"}},
-		{"paDirectivity detailed->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early"}},
-		{"arrayElements", func(p *project.Project) { p.Spatial.ArrayElements = 4 }, []string{"direct", "early"}},
-		{"arrayLengthM", func(p *project.Project) { p.Spatial.ArrayLengthM = 4.0 }, []string{"direct", "early"}},
-		{"arraySplayDeg", func(p *project.Project) { p.Spatial.ArraySplayDeg = 16 }, []string{"direct", "early"}},
-		{"paHorizDeg", func(p *project.Project) { p.Spatial.PaHorizDeg = 120 }, []string{"direct", "early"}},
-		{"paVertDeg", func(p *project.Project) { p.Spatial.PaVertDeg = 40 }, []string{"direct", "early"}},
+		{"paDirectivity detailed->line-array", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityLineArray }, []string{"direct", "early", "reverb"}},
+		{"paDirectivity detailed->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early", "reverb"}},
+		{"arrayElements", func(p *project.Project) { p.Spatial.ArrayElements = 4 }, []string{"direct", "early", "reverb"}},
+		{"arrayLengthM", func(p *project.Project) { p.Spatial.ArrayLengthM = 4.0 }, []string{"direct", "early", "reverb"}},
+		{"arraySplayDeg", func(p *project.Project) { p.Spatial.ArraySplayDeg = 16 }, []string{"direct", "early", "reverb"}},
+		{"paHorizDeg", func(p *project.Project) { p.Spatial.PaHorizDeg = 120 }, []string{"direct", "early", "reverb"}},
+		{"paVertDeg", func(p *project.Project) { p.Spatial.PaVertDeg = 40 }, []string{"direct", "early", "reverb"}},
 		{"distanceRolloff", func(p *project.Project) { p.Spatial.DistanceRolloff = 1.0 }, []string{"direct", "early"}},
 		{"speaker.aimYawDeg", func(p *project.Project) { p.Venue.Speakers[0].AimYawDeg = -20 }, []string{"direct", "early"}},
 		{"speaker.aimTiltDeg", func(p *project.Project) { p.Venue.Speakers[0].AimTiltDeg = -20 }, []string{"direct", "early"}},

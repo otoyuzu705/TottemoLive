@@ -418,6 +418,7 @@ func radiatedAirComp(p project.Project, pr venue.Preset) spatial.AirComp {
 // reverbIR は会場IRに、空気吸収の補正EQ(有効なとき)を畳み込んだもの。長さは venue.BuildIR と同じ
 // (線形位相FIRの群遅延ぶん前を捨て、末尾の同じ長さを捨てる)。無効なら BuildIR の結果そのもの。
 // 残響の入力(放射された音)にFIRを掛けるのと同じ結果になる。
+// PAの指向性・補助を反映するとき(lateEmissionFor)は、その分も含めた1本のFIRに置き換える。
 // 観客密度 audienceDensity > 0 のときは、残響時間と高域ダンプ周波数を観客吸音に応じて補正する。
 func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 	r := pp.p.Reverb
@@ -426,7 +427,11 @@ func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 		r.HighDampHz *= venue.AudienceHighDampScale(r.AudienceDensity)
 	}
 	ir := venue.BuildIR(pp.pr, r, sampleRate)
-	fir := spatial.AirCompFIR(radiatedAirComp(pp.p, pp.pr), pp.p.Spatial.AirAbsorption, sampleRate)
+	comp, air := radiatedAirComp(pp.p, pp.pr), pp.p.Spatial.AirAbsorption
+	fir, delay := spatial.AirCompFIR(comp, air, sampleRate), spatial.AirGroupDelay
+	if e := lateEmissionFor(pp.p); e.Active {
+		fir, delay = lateEmissionFIR(e, pp.pr, comp, air), spatial.EmissionGroupDelay
+	}
 	if fir == nil {
 		return ir, nil
 	}
@@ -435,13 +440,13 @@ func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 		if err != nil {
 			return nil, err
 		}
-		ir[c] = y[spatial.AirGroupDelay : spatial.AirGroupDelay+len(ir[c])]
+		ir[c] = y[delay : delay+len(ir[c])]
 	}
 	return ir, nil
 }
 
 // reverbKeyFor は残響のキー。スピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む。
-// フィルは後期残響の励起に加えない(段階5で扱う)ためキーに含めない。
+// PAの指向性と鳴っているフィルは、reverb.paCoupling / fillCoupling で反映するときだけ、反映する値(lateEmission)をキーに入れる。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
 // 読むもの: 会場、reverb.preDelayMs / decayScale / highDampHz / low*(低域の残響) / high*(高域の残響) / buildUpMs・lowBuildUpMs(立ち上がり) /
 // audienceDensity(観客吸音)、メイン・サブの鳴動有無、sub.*(有効有無・クロスオーバーはメインが鳴るならミュート時も保持、レベルはサブが鳴るときだけ)、
@@ -452,7 +457,8 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 	mainOn := mainAudible(p)
 	subOn := subsActive(p)
 	subSoundOn := subAudible(p)
-	if !mainOn && !subSoundOn {
+	emission := lateEmissionFor(p)
+	if !mainOn && !subSoundOn && !emission.Active {
 		return hashKey(paKey, "reverb-silent")
 	}
 	r := p.Reverb
@@ -479,7 +485,7 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 	}
 	return hashKey(paKey, p.Venue.Preset, r.PreDelayMs, r.DecayScale, r.HighDampHz,
 		r.LowCoherence, r.LowDecayScale, r.LowLevelDb, r.LowCrossoverHz, r.HighDecayScale, r.HighDecayHz,
-		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, sub, comp, air)
+		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, sub, comp, air, emission)
 }
 
 // fohReference は、サブの時間合わせと空気吸収の補正の基準点(現場のFOH: 客席の中央、奥行きの半分、耳の高さ)。

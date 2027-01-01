@@ -288,6 +288,8 @@ export namespace project {
 	    ceilingHeightM: number;
 	    wallMaterial: string;
 	    audienceDensity: number;
+	    paCoupling: number;
+	    fillCoupling: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Reverb(source);
@@ -312,6 +314,8 @@ export namespace project {
 	        this.ceilingHeightM = source["ceilingHeightM"];
 	        this.wallMaterial = source["wallMaterial"];
 	        this.audienceDensity = source["audienceDensity"];
+	        this.paCoupling = source["paCoupling"];
+	        this.fillCoupling = source["fillCoupling"];
 	    }
 	}
 	export class Spatial {

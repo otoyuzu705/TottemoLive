@@ -135,11 +135,11 @@ func TestArrayCurveCacheKeyIsolation(t *testing.T) {
 			{mode + " arrayCurve ignored", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, nil},
 		})
 	}
-	// line-array-detailed では direct と early が再計算される
+	// line-array-detailed では direct・early・reverb が再計算される
 	bd := base.Clone()
 	bd.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
 	runInvalidationCases(t, bd, []invalidationCase{
-		{"detailed arrayCurve invalidates", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, []string{"direct", "early"}},
+		{"detailed arrayCurve invalidates", func(p *project.Project) { p.Spatial.ArrayCurve = 2.5 }, []string{"direct", "early", "reverb"}},
 	})
 }
 

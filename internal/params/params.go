@@ -99,6 +99,8 @@ var specs = []ParamSpec{
 		Options: []string{"concrete", "wood", "curtain", "carpet", "membrane", "outdoor"}, Default: 0, Scale: "linear"},
 	f("reverb.audienceDensity", "観客密度", "reverb", "", 0, 1, 0.05, 0.8),
 	f("reverb.mix", "後期残響量", "reverb", "", 0, 1, 0.01, 0.31),
+	f("reverb.paCoupling", "PAの指向性の残響への反映", "reverb", "", 0, 1, 0.05, 1),
+	f("reverb.fillCoupling", "補助スピーカーの残響への反映", "reverb", "", 0, 1, 0.05, 0),
 	f("reverb.preDelayMs", "プリディレイ", "reverb", "ms", 0, 150, 1, 25),
 	f("reverb.decayScale", "残響の長さ", "reverb", "倍", 0.5, 1.2, 0.01, 1.0),
 	logScale(f("reverb.highDampHz", "残響の高域ダンプ", "reverb", "Hz", 2000, 16000, 100, 9700)),

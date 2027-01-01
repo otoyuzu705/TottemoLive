@@ -127,6 +127,9 @@ func (s *PresetStore) Load(name string) (SoundPreset, error) {
 		base.Spatial.PaDirectivity = "omni"
 		base.Reverb.EarlyMix = 0
 	}
+	if fromUser && raw.isWithoutPaCoupling() {
+		base.Reverb.PaCoupling = 0
+	}
 	if err := json.Unmarshal(data, &base); err != nil {
 		return SoundPreset{}, fmt.Errorf("プリセット %q: %w", name, err)
 	}
