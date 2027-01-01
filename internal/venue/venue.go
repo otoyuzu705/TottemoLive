@@ -127,7 +127,7 @@ func reverbWithRoom(preDelayMs, highDampHz, lowDecayScale, lowLevelDb, highDecay
 		LowCoherence: 1, LowDecayScale: lowDecayScale, LowLevelDb: lowLevelDb, LowCrossoverHz: 250,
 		HighDecayScale: highDecayScale, HighDecayHz: 4000,
 		EarlyMix: earlyMix, EarlyOrder: 2, CeilingHeightM: ceilingH, WallMaterial: wallMat, AudienceDensity: density,
-		PaCoupling: 1,
+		PaCoupling: 1, SubCoupling: 1,
 	}
 }
 

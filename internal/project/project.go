@@ -205,6 +205,8 @@ type Reverb struct {
 	// メインPAの指向性・補助スピーカーが放射するエネルギーを、後期残響の量に反映する割合(0で反映しない、1で計算値どおり)。
 	PaCoupling   float64 `json:"paCoupling"`
 	FillCoupling float64 `json:"fillCoupling"`
+	// サブの配置・極性・遅延で変わる放射エネルギーを、低域の後期残響の量に反映する割合(0で反映しない、1で計算値どおり)。
+	SubCoupling float64 `json:"subCoupling"`
 }
 
 type Output struct {
@@ -414,12 +416,18 @@ type rawPhase12 struct {
 		WallMaterial    json.RawMessage `json:"wallMaterial"`
 		AudienceDensity json.RawMessage `json:"audienceDensity"`
 		PaCoupling      json.RawMessage `json:"paCoupling"`
+		SubCoupling     json.RawMessage `json:"subCoupling"`
 	} `json:"reverb"`
 }
 
 // isWithoutPaCoupling は、PAの放射を残響に反映する前に保存したJSONか。今までの音を保つため、反映0で読む。
 func (r rawPhase12) isWithoutPaCoupling() bool {
 	return (r.Spatial != nil || r.Reverb != nil) && (r.Reverb == nil || len(r.Reverb.PaCoupling) == 0)
+}
+
+// isWithoutSubCoupling は、サブの放射を残響に反映する前に保存したJSONか。今までの音を保つため、反映0で読む。
+func (r rawPhase12) isWithoutSubCoupling() bool {
+	return (r.Venue != nil || r.Spatial != nil || r.Reverb != nil) && (r.Reverb == nil || len(r.Reverb.SubCoupling) == 0)
 }
 
 func (r rawPhase12) isLegacyWithoutPhase12() bool {
@@ -468,6 +476,9 @@ func Parse(data []byte) (Project, error) {
 	}
 	if raw.isWithoutPaCoupling() {
 		p.Reverb.PaCoupling = 0
+	}
+	if raw.isWithoutSubCoupling() {
+		p.Reverb.SubCoupling = 0
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return Project{}, fmt.Errorf("project: %w", err)

@@ -314,6 +314,7 @@ export namespace project {
 	    audienceDensity: number;
 	    paCoupling: number;
 	    fillCoupling: number;
+	    subCoupling: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Reverb(source);
@@ -340,6 +341,7 @@ export namespace project {
 	        this.audienceDensity = source["audienceDensity"];
 	        this.paCoupling = source["paCoupling"];
 	        this.fillCoupling = source["fillCoupling"];
+	        this.subCoupling = source["subCoupling"];
 	    }
 	}
 	export class Spatial {

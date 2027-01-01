@@ -87,6 +87,7 @@ func TestAirCompFlatAtReference(t *testing.T) {
 func TestReverbIRAirComp(t *testing.T) {
 	p := baseProject()
 	p.Venue = project.DefaultVenue()
+	p.Reverb.SubCoupling = 0
 	p.Sources = []project.Source{{ID: "s", Path: "unused.wav", Role: project.RoleMix}} // 読まない(prepare を通すため)
 	pp, err := prepare(p)
 	if err != nil {

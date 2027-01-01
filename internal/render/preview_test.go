@@ -49,7 +49,7 @@ func TestPreviewCacheInvalidation(t *testing.T) {
 		{"sub.levelDb", func(p *project.Project) { p.Sub.LevelDb = 9 }, []string{"direct", "reverb"}},
 		{"sub.crossoverHz", func(p *project.Project) { p.Sub.CrossoverHz = 120 }, []string{"direct", "reverb"}},
 		{"sub.enabled", func(p *project.Project) { p.Sub.Enabled = "off" }, []string{"direct", "reverb"}},
-		{"venue.subs", func(p *project.Project) { p.Venue.Subs[0].X = -3 }, []string{"direct"}},
+		{"venue.subs", func(p *project.Project) { p.Venue.Subs[0].X = -3 }, []string{"direct", "reverb"}},
 		{"spatial.distanceRolloff", func(p *project.Project) { p.Spatial.DistanceRolloff = 0.5 }, []string{"direct"}},
 		{"listener", func(p *project.Project) { p.Listener.X = 3 }, []string{"direct"}},
 		{"spatial.hrirSet", func(p *project.Project) { p.Spatial.HrirSet = "brown-duda" }, []string{"direct"}},

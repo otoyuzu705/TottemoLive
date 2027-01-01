@@ -90,3 +90,61 @@ func lr4HighPassMag(f, fc float64) float64 {
 	x *= x
 	return x / (1 + x)
 }
+
+// lateSubEmission は、後期残響の低域に反映するサブの放射エネルギーの設定(reverb.subCoupling)。反映しないときはゼロ値。
+// 値だけを持つので、そのまま残響のキーに入れる。
+type lateSubEmission struct {
+	Active      bool
+	Coupling    float64
+	MainOn      bool // メインの高域が励起に入っているか
+	Mains       int
+	CrossoverHz float64
+	LevelDb     float64
+	Subs        []spatial.SubUnit
+}
+
+func lateSubEmissionFor(p project.Project, pr venue.Preset) lateSubEmission {
+	if !subAudible(p) || !subsActive(p) || p.Reverb.SubCoupling <= 0 || len(p.Venue.Speakers) == 0 {
+		return lateSubEmission{}
+	}
+	subs := venue.SubModelParamsFor(pr, p, sampleRate).Subs
+	// 全台に共通の遅延は放射エネルギーに影響しないので除く(メインだけを動かしたときに残響を計算し直さない)
+	first := subs[0].ExtraDelaySamp
+	for _, s := range subs {
+		first = min(first, s.ExtraDelaySamp)
+	}
+	for i := range subs {
+		subs[i].ExtraDelaySamp -= first
+	}
+	return lateSubEmission{
+		Active: true, Coupling: p.Reverb.SubCoupling,
+		MainOn: mainAudible(p) || lateEmissionFor(p).Active, Mains: len(p.Venue.Speakers),
+		CrossoverHz: p.Sub.CrossoverHz, LevelDb: p.Sub.LevelDb,
+		Subs: subs,
+	}
+}
+
+// powerAt は、残響の低域のエネルギーに掛ける倍率。
+//
+// 直接音では各台に (左右の合計 × レベル / 台数) を送り、残響の励起はその半分の大きさの1本の信号(radiatedProc)に、
+// ミックス段で √メインの台数 を掛ける。この大きさは、メイン2本なら、離れて置いたサブ2台のエネルギーの和に等しい。
+// 実際の放射エネルギー(台数に依らない)との比 4 / メインの台数 × SubRadiatedPower を、反映の割合だけ掛ける。
+func (e lateSubEmission) powerAt(f float64) float64 {
+	r := 4 / float64(e.Mains) * spatial.SubRadiatedPower(e.Subs, sampleRate, f)
+	return 1 - e.Coupling + e.Coupling*r
+}
+
+// lateSubEmissionFIR は、サブの低域だけに √倍率 を掛けるEQ。励起の信号はメインの高域とサブの低域の和で、LR4 の両者は同相なので、
+// 各周波数での振幅の割合で、サブの分だけを置き換える。
+func lateSubEmissionFIR(e lateSubEmission) []float32 {
+	level := dsp.DbToLin(e.LevelDb)
+	return spatial.SubEmissionFIR(sampleRate, func(f float64) float64 {
+		g := math.Sqrt(e.powerAt(f))
+		if !e.MainOn {
+			return g
+		}
+		hp := lr4HighPassMag(f, e.CrossoverHz)
+		lp := (1 - hp) * level
+		return (hp + lp*g) / (hp + lp)
+	})
+}

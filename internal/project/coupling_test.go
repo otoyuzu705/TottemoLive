@@ -44,3 +44,22 @@ func TestLegacyPASetup(t *testing.T) {
 		t.Errorf("missing array angles should keep the old defaults: %+v", p.Spatial)
 	}
 }
+
+// サブの反映も、項目の無い保存済みJSONは今までの残響のまま(0)で読む。
+func TestSubCouplingLegacyDefault(t *testing.T) {
+	for src, want := range map[string]float64{
+		`{}`:                             1,
+		`{"venue":{"preset":"arena"}}`:   0,
+		`{"reverb":{"paCoupling":1}}`:    0,
+		`{"reverb":{"subCoupling":0.4}}`: 0.4,
+		`{"reverb":{"subCoupling":7}}`:   1,
+	} {
+		p, err := Parse([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Reverb.SubCoupling != want {
+			t.Errorf("%s: %v, want %v", src, p.Reverb.SubCoupling, want)
+		}
+	}
+}

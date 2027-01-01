@@ -354,6 +354,7 @@ func compareAudio(t *testing.T, name string, got, want [][]float32) (maxDiff flo
 func TestLegacyMatchesRender(t *testing.T) {
 	t.Parallel()
 	base := twoSourceProject(t)
+	base.Reverb.SubCoupling = 0 // サブの放射を残響に反映する前の計算と比べる
 	cases := []struct {
 		name string
 		mod  func(*project.Project)
@@ -361,6 +362,7 @@ func TestLegacyMatchesRender(t *testing.T) {
 		{"livehouse", func(p *project.Project) {}},
 		{"arena sub on", func(p *project.Project) {
 			*p = applyVenueForTest(*p, "arena")
+			p.Reverb.SubCoupling = 0
 		}},
 		{"livehouse sub off autolevel off", func(p *project.Project) {
 			p.Sub.Enabled = "off"

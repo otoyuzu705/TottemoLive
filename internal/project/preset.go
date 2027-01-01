@@ -140,6 +140,9 @@ func (s *PresetStore) Load(name string) (SoundPreset, error) {
 	if fromUser && raw.isWithoutPaCoupling() {
 		base.Reverb.PaCoupling = 0
 	}
+	if fromUser && raw.isWithoutSubCoupling() {
+		base.Reverb.SubCoupling = 0
+	}
 	if err := json.Unmarshal(data, &base); err != nil {
 		return SoundPreset{}, fmt.Errorf("プリセット %q: %w", name, err)
 	}

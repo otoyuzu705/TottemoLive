@@ -198,11 +198,19 @@ func TestPreviewCacheInvalidationSubPhase34(t *testing.T) {
 		{"physical reflectionMix", func(p *project.Project) { p.Sub.ReflectionMix = 0.8 }, []string{"direct"}},
 		{"physical modeMix", func(p *project.Project) { p.Sub.ModeMix = 0.7 }, []string{"direct"}},
 		{"physical alignment", func(p *project.Project) { p.Sub.Alignment = project.SubAlignManual }, []string{"direct"}},
-		{"physical subDelayMs", func(p *project.Project) { p.Venue.Subs[0].SubDelayMs = 5 }, []string{"direct"}},
+		{"physical subDelayMs", func(p *project.Project) { p.Venue.Subs[0].SubDelayMs = 5 }, []string{"direct", "reverb"}},
 		{"physical subPolarity normal==empty", func(p *project.Project) { p.Venue.Subs[0].SubPolarity = project.SubPolarityNormal }, nil},
-		{"physical subPolarity inverted", func(p *project.Project) { p.Venue.Subs[0].SubPolarity = project.SubPolarityInverted }, []string{"direct"}},
-		{"physical subGainDb", func(p *project.Project) { p.Venue.Subs[0].SubGainDb = -6 }, []string{"direct"}},
+		{"physical subPolarity inverted", func(p *project.Project) { p.Venue.Subs[0].SubPolarity = project.SubPolarityInverted }, []string{"direct", "reverb"}},
+		{"physical subGainDb", func(p *project.Project) { p.Venue.Subs[0].SubGainDb = -6 }, []string{"direct", "reverb"}},
 		{"physical mode decayScale", func(p *project.Project) { p.Reverb.DecayScale = 0.7 }, []string{"direct", "reverb"}},
+	})
+
+	// 残響に反映しないとき: サブの配置を変えても残響は再計算されない
+	uncoupled := phys.Clone()
+	uncoupled.Reverb.SubCoupling = 0
+	runInvalidationCases(t, uncoupled, []invalidationCase{
+		{"uncoupled sub position", func(p *project.Project) { p.Venue.Subs[0].X = -3 }, []string{"direct"}},
+		{"uncoupled subPolarity", func(p *project.Project) { p.Venue.Subs[0].SubPolarity = project.SubPolarityInverted }, []string{"direct"}},
 	})
 
 	// off 時: physical 項目を変えても何も再計算されない

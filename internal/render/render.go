@@ -432,21 +432,32 @@ func reverbIR(ctx context.Context, pp *prepared) ([][]float32, error) {
 	if e := lateEmissionFor(pp.p); e.Active {
 		fir, delay = lateEmissionFIR(e, pp.pr, comp, air), spatial.EmissionGroupDelay
 	}
-	if fir == nil {
-		return ir, nil
+	apply := func(fir []float32, delay int) error {
+		for c := range ir {
+			y, err := dsp.Convolve(ctx, ir[c], fir)
+			if err != nil {
+				return err
+			}
+			ir[c] = y[delay : delay+len(ir[c])]
+		}
+		return nil
 	}
-	for c := range ir {
-		y, err := dsp.Convolve(ctx, ir[c], fir)
-		if err != nil {
+	if fir != nil {
+		if err := apply(fir, delay); err != nil {
 			return nil, err
 		}
-		ir[c] = y[delay : delay+len(ir[c])]
+	}
+	if e := lateSubEmissionFor(pp.p, pp.pr); e.Active {
+		if err := apply(lateSubEmissionFIR(e), spatial.SubEmissionGroupDelay); err != nil {
+			return nil, err
+		}
 	}
 	return ir, nil
 }
 
 // reverbKeyFor は残響のキー。スピーカーから放射された音(radiatedProc)を会場IR(左右)で畳み込む。
 // PAの指向性と鳴っているフィルは、reverb.paCoupling / fillCoupling で反映するときだけ、反映する値(lateEmission)をキーに入れる。
+// サブの位置・極性・遅延・個別ゲインも、reverb.subCoupling で反映するときだけ入れる(lateSubEmission)。
 // 残響は距離減衰を掛ける前の信号で駆動する(拡散音場のレベルは距離に依らないため)。
 // 読むもの: 会場、reverb.preDelayMs / decayScale / highDampHz / low*(低域の残響) / high*(高域の残響) / buildUpMs・lowBuildUpMs(立ち上がり) /
 // audienceDensity(観客吸音)、メイン・サブの鳴動有無、sub.*(有効有無・クロスオーバーはメインが鳴るならミュート時も保持、レベルはサブが鳴るときだけ)、
@@ -485,7 +496,7 @@ func reverbKeyFor(pp *prepared, paKey string) string {
 	}
 	return hashKey(paKey, p.Venue.Preset, r.PreDelayMs, r.DecayScale, r.HighDampHz,
 		r.LowCoherence, r.LowDecayScale, r.LowLevelDb, r.LowCrossoverHz, r.HighDecayScale, r.HighDecayHz,
-		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, sub, comp, air, emission)
+		r.BuildUpMs, r.LowBuildUpMs, r.AudienceDensity, sub, comp, air, emission, lateSubEmissionFor(p, pp.pr))
 }
 
 // fohReference は、サブの時間合わせと空気吸収の補正の基準点(現場のFOH: 客席の中央、奥行きの半分、耳の高さ)。
