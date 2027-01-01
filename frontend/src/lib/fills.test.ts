@@ -21,6 +21,9 @@ import {
   clearAllMuteAndSolo,
   computeFillMinusMainDb,
   fillLayoutKey,
+  fillsOfKind,
+  getSideCoverageHint,
+  replaceFillsOfKind,
   getFillDelayWarnings,
   getFillLoudWarning,
   isFillAudible,
@@ -106,9 +109,10 @@ test('mute and solo helpers match Go rules and clear safely', () => {
   assert.equal(isSystemMuteOrSoloActive({ ...base, fills: [], mainMuted: true }), true)
   assert.equal(isSystemMuteOrSoloActive({ ...base, fills: [], subMuted: true }), true)
   assert.equal(isSystemMuteOrSoloActive({ ...base, fills: [], solo: 'main' }), true)
-  assert.equal(areAllFillsMuted(base), false)
-  assert.equal(areAllFillsMuted({ ...base, fills: [f2] }), true)
-  assert.equal(areAllFillsMuted({ ...base, fills: [] }), false)
+  assert.equal(areAllFillsMuted(base, 'front'), false)
+  assert.equal(areAllFillsMuted({ ...base, fills: [f2] }, 'front'), true)
+  assert.equal(areAllFillsMuted({ ...base, fills: [f2] }, 'side'), false)
+  assert.equal(areAllFillsMuted({ ...base, fills: [] }, 'front'), false)
 
   assert.equal(isMainAudible(base), true)
   assert.equal(isMainAudible({ ...base, mainMuted: true, solo: 'main' }), true)
@@ -171,10 +175,10 @@ test('delay and loudness warnings trigger at exact thresholds', () => {
     hasCurrentFillDb: true,
   }
   assert.equal(computeFillMinusMainDb(gainSug), 7)
-  assert.equal(getFillLoudWarning(gainSug), FILL_LOUD_WARN_TEXT)
-  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 6 }), '')
+  assert.equal(getFillLoudWarning(gainSug, 'front'), FILL_LOUD_WARN_TEXT)
+  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 6 }, 'front'), '')
   assert.equal(computeFillMinusMainDb({ ...gainSug, currentFillMinusMainDb: 12, hasCurrentFillDb: false }), null)
-  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 12, hasCurrentFillDb: false }), '')
+  assert.equal(getFillLoudWarning({ ...gainSug, currentFillMinusMainDb: 12, hasCurrentFillDb: false }, 'front'), '')
 })
 
 test('buildFillSuggestKey tracks gainDb and muted while ignoring delayMs', () => {
@@ -240,4 +244,28 @@ test('buildFillSuggestKey tracks gainDb and muted while ignoring delayMs', () =>
   assert.notEqual(fillLayoutKey({ venue: { ...p.venue, preset: 'hall' } }), lk0)
   assert.notEqual(fillLayoutKey({ venue: { ...p.venue, speakers: [{ x: -10, y: 0, z: 8, aimYawDeg: -5, aimTiltDeg: -10 }] } }), lk0)
   assert.equal(fillLayoutKey({ venue: { preset: p.venue.preset, speakers: p.venue.speakers } }), lk0)
+})
+
+test('side arrays are separated from front fills', () => {
+  const ff = sampleFill({ id: 'FF1', kind: 'front' })
+  const old = sampleFill({ id: 'FF2' }) // kind が無い古い値はフロントフィル
+  const sl = sampleFill({ id: 'SL', kind: 'side' })
+  const venue = { speakers: [{ x: 0, y: 0, z: 5 }], fills: [sl, ff, old] }
+  assert.deepEqual(fillsOfKind(venue.fills, 'front').map((f) => f.id), ['FF1', 'FF2'])
+  assert.deepEqual(replaceFillsOfKind(venue.fills, 'front', []).map((f) => f.id), ['SL'])
+  assert.deepEqual(replaceFillsOfKind([sl], 'front', [ff]).map((f) => f.id), ['FF1', 'SL'])
+
+  assert.equal(isFillAudible({ ...venue, solo: 'side' }, sl), true)
+  assert.equal(isFillAudible({ ...venue, solo: 'side' }, ff), false)
+  assert.equal(isFillAudible({ ...venue, solo: 'fill' }, sl), false)
+  assert.equal(isFillAudible({ ...venue, solo: 'fill' }, old), true)
+})
+
+test('side array loudness is judged against the suggestion, and coverage hint uses the edge level', () => {
+  const sug = { gainDb: 6, rawGainDb: 6, capped: false, mainDb: -8, centerMainDb: 0, fillZeroDb: -9, fillMinusMainDb: 5, currentFillMinusMainDb: 11, hasCurrentFillDb: true }
+  assert.equal(getFillLoudWarning(sug, 'side'), '')
+  assert.notEqual(getFillLoudWarning({ ...sug, currentFillMinusMainDb: 11.5 }, 'side'), '')
+  assert.equal(getSideCoverageHint(sug), '')
+  assert.notEqual(getSideCoverageHint({ ...sug, mainDb: -3.4 }), '')
+  assert.equal(getSideCoverageHint(null), '')
 })

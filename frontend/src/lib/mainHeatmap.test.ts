@@ -557,3 +557,22 @@ test('main heatmap request key includes only relevant fills and mute/solo fields
     buildMainSeatRequestKey(p, reqAll, 80, 70),
   )
 })
+
+test('front/side targets appear only when both kinds exist, and resolve to Go targets', () => {
+  const spk = [{ id: 'L' }, { id: 'R' }]
+  const ff = { id: 'FF1', kind: 'front' }
+  const sl = { id: 'SL', kind: 'side' }
+  const values = (fills: { id: string; kind: string }[]) => buildMainTargetOptions(spk, fills).map((o) => o.value)
+  assert.deepEqual(values([ff, sl]).slice(0, 5), ['all', 'main', 'fill', 'front', 'side'])
+  assert.ok(!values([sl]).includes('side'))
+
+  const sel = parseMainTargetValue('side')
+  assert.equal(formatMainTargetValue(sel), 'side')
+  assert.deepEqual(resolveMainTargetRequestFields(sel, spk, [ff, sl]), { target: 'side', speakerIndex: -1 })
+  assert.deepEqual(sanitizeMainTarget(sel, spk, [ff, sl]), sel)
+  assert.deepEqual(sanitizeMainTarget(sel, spk, [sl]), { kind: 'fill' })
+  assert.deepEqual(sanitizeMainTarget(sel, spk, []), { kind: 'all' })
+  assert.notEqual(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff] }), '')
+  assert.equal(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff, sl] }), '')
+  assert.notEqual(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff, sl], solo: 'fill' }), '')
+})

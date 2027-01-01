@@ -29,6 +29,9 @@ const (
 	MainTargetAll  = ""
 	MainTargetMain = "main"
 	MainTargetFill = "fill"
+	// MainTargetFront / MainTargetSide は補助のうち1種類(フロントフィル / サイドアレイ)だけを対象にする。
+	MainTargetFront = "front"
+	MainTargetSide  = "side"
 
 	// thirdOctHalfRatio は 1/3 オクターブ帯域の片側比 2^(1/6)。
 	thirdOctHalfRatio = 1.122462048309373
@@ -60,7 +63,7 @@ type MainHeatmapRequest struct {
 	Cols         int     `json:"cols"`
 	Rows         int     `json:"rows"`
 	SpeakerIndex int     `json:"speakerIndex"`        // -1=全台、0以上=そのメイン1台だけ(既存の意味を維持)
-	Target       string  `json:"target,omitempty"`    // ""(既定=全台) / "main" / "fill"
+	Target       string  `json:"target,omitempty"`    // ""(既定=全台) / "main" / "fill"(補助全部) / "front" / "side"
 	FillIndex    *int    `json:"fillIndex,omitempty"` // nil でなく 0 以上なら、そのフィル1台だけ
 	Signal       string  `json:"signal"`              // "uncorrelated" / "identical"
 }
@@ -214,7 +217,7 @@ func prepareMainHeatmapBaseWithPreset(p project.Project, pr venue.Preset, req Ma
 		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown main heatmap signal %q", req.Signal)
 	}
 	switch req.Target {
-	case MainTargetAll, MainTargetMain, MainTargetFill:
+	case MainTargetAll, MainTargetMain, MainTargetFill, MainTargetFront, MainTargetSide:
 	default:
 		return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: unknown main heatmap target %q", req.Target)
 	}
@@ -286,7 +289,7 @@ func prepareMainHeatmapBaseWithPreset(p project.Project, pr venue.Preset, req Ma
 		} else {
 			sel = allSpk
 		}
-	case MainTargetFill:
+	case MainTargetFill, MainTargetFront, MainTargetSide:
 		if req.SpeakerIndex >= 0 {
 			return venue.Preset{}, mainHeatmapContext{}, fmt.Errorf("render: speakerIndex=%d cannot be used with target=%q", req.SpeakerIndex, req.Target)
 		}
@@ -298,6 +301,9 @@ func prepareMainHeatmapBaseWithPreset(p project.Project, pr venue.Preset, req Ma
 			hasFillInSel = true
 		} else {
 			for _, f := range p.Venue.Fills {
+				if req.Target != MainTargetFill && f.Kind != req.Target {
+					continue
+				}
 				sel = append(sel, makeMainHeatmapFillSpk(f, identical))
 				hasFillInSel = true
 			}

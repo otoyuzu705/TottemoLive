@@ -4,6 +4,7 @@
   import { app } from './store.svelte'
   import type { project, render, venue } from '../../wailsjs/go/models'
   import {
+    FILL_KINDS,
     FILL_DELAY_MAX,
     FILL_DELAY_MIN,
     FILL_GAIN_MAX,
@@ -23,12 +24,16 @@
     areAllFillsMuted,
     buildFillSuggestKey,
     computeFillMinusMainDb,
+    fillKindOf,
     fillLayoutKey,
+    fillsOfKind,
     getFillDelayWarnings,
     getFillLoudWarning,
+    getSideCoverageHint,
     parseAndClampFillField,
     sanitizeFillInput,
     sanitizeVenueSolo,
+    type FillKind,
     type FillNumericField,
   } from './fills'
   import { venueMaxZ } from './sideView'
@@ -112,19 +117,17 @@
 
   // --- 系統ミュート・単独再生・補助スピーカー ---
   const fills = $derived(app.proj?.venue.fills ?? [])
-  const fillCount = $derived(fills.length)
   const mainMuted = $derived(Boolean(app.proj?.venue.mainMuted))
   const subMuted = $derived(Boolean(app.proj?.venue.subMuted))
   const subEnabled = $derived(app.proj?.sub.enabled === 'on')
-  const allFillsMuted = $derived(areAllFillsMuted(app.proj?.venue))
   const solo = $derived(sanitizeVenueSolo(app.proj?.venue.solo))
   const fillMaxZ = $derived(venueMaxZ(app.proj?.reverb.ceilingHeightM))
 
   let openFillIds = $state<Record<string, boolean>>({})
   let fillDelaySugs = $state<Record<string, venue.FillDelaySuggestion | null>>({})
-  let fillGainSug = $state<render.FillGainSuggestion | null>(null)
+  let fillGainSugs = $state<Partial<Record<FillKind, render.FillGainSuggestion>>>({})
   let fillSuggestError = $state('')
-  let fillApplying = $state(false)
+  let fillApplying = $state<FillKind | null>(null)
   let fillSuggestTimer = 0
   let fillSuggestSeq = 0
 
@@ -136,7 +139,7 @@
       clearTimeout(fillSuggestTimer)
       fillSuggestSeq++
       fillDelaySugs = {}
-      fillGainSug = null
+      fillGainSugs = {}
       fillSuggestError = ''
       return
     }
@@ -151,6 +154,12 @@
     clearTimeout(fillSuggestTimer)
   })
 
+  /** 置いてある種類ごとの音量提案 */
+  async function suggestGains(snap: project.Project): Promise<Partial<Record<FillKind, render.FillGainSuggestion>>> {
+    const kinds = FILL_KINDS.map((k) => k.kind).filter((k) => fillsOfKind(snap.venue.fills, k).length > 0)
+    return Object.fromEntries(await Promise.all(kinds.map(async (k) => [k, await Go.SuggestFillGain(snap, k)] as const)))
+  }
+
   async function fetchFillSuggestions(mine: number, expectedKey: string) {
     const p = untrack(() => app.proj)
     if (!p || (p.venue.fills?.length ?? 0) === 0) return
@@ -158,30 +167,27 @@
     if (snap.venue.speakers.length === 0) {
       if (mine === fillSuggestSeq) {
         fillDelaySugs = {}
-        fillGainSug = null
+        fillGainSugs = {}
         fillSuggestError = ''
       }
       return
     }
     try {
       const [gainRes, delayList] = await Promise.all([
-        Go.SuggestFillGain(snap),
+        suggestGains(snap),
         Promise.all(snap.venue.fills!.map((f, i) => Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const))),
       ])
       if (mine !== fillSuggestSeq || untrack(() => fillSuggestKey) !== expectedKey) return
       const nextDelays: Record<string, venue.FillDelaySuggestion | null> = {}
       for (const [id, res] of delayList) nextDelays[id] = res
       fillDelaySugs = nextDelays
-      fillGainSug = gainRes
+      fillGainSugs = gainRes
       fillSuggestError = ''
     } catch (e) {
       if (mine !== fillSuggestSeq) return
       fillSuggestError = e instanceof Error ? e.message : String(e)
     }
   }
-
-  const fillMinusMainDb = $derived(computeFillMinusMainDb(fillGainSug))
-  const fillLoudWarning = $derived(getFillLoudWarning(fillGainSug))
 
   function toggleFillOpen(id: string) {
     openFillIds = { ...openFillIds, [id]: !openFillIds[id] }
@@ -205,34 +211,32 @@
     f.input = sanitizeFillInput(val)
   }
 
-  function removeFill(index: number) {
-    if (!app.proj?.venue.fills) return
-    const removed = app.proj.venue.fills[index]
-    const next = app.proj.venue.fills.filter((_, i) => i !== index)
-    app.proj.venue.fills = next
-    if (next.length === 0 && app.proj.venue.solo === 'fill') {
-      app.proj.venue.solo = ''
-    }
-    if (removed && openFillIds[removed.id]) {
+  function removeFill(id: string) {
+    app.removeFill(id)
+    if (openFillIds[id]) {
       const copy = { ...openFillIds }
-      delete copy[removed.id]
+      delete copy[id]
       openFillIds = copy
     }
   }
 
-  async function applyAllFillSuggestions() {
-    if (!app.proj || !app.proj.venue.fills || app.proj.venue.fills.length === 0) return
+  async function applyFillSuggestions(kind: FillKind) {
+    if (!app.proj || fillsOfKind(app.proj.venue.fills, kind).length === 0) return
     if (app.proj.venue.speakers.length === 0) return
     const snap = $state.snapshot(app.proj) as project.Project
     const resetSeq = app.layoutResetSeq
     const layoutKey = fillLayoutKey(snap)
     const expectedSuggestKey = buildFillSuggestKey(snap)
-    fillApplying = true
+    fillApplying = kind
     fillSuggestError = ''
     try {
       const [gainRes, delayList] = await Promise.all([
-        Go.SuggestFillGain(snap),
-        Promise.all(snap.venue.fills!.map((f, i) => Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const))),
+        Go.SuggestFillGain(snap, kind),
+        Promise.all(
+          snap.venue.fills!.flatMap((f, i) =>
+            fillKindOf(f) === kind ? [Go.SuggestFillDelay(snap, i).then((res) => [f.id, res] as const)] : [],
+          ),
+        ),
       ])
       if (
         !app.proj?.venue.fills ||
@@ -243,8 +247,8 @@
         return
       }
       const delayById = new Map(delayList)
-      const nextDelays: Record<string, venue.FillDelaySuggestion | null> = {}
-      for (const f of app.proj.venue.fills) {
+      const nextDelays = { ...fillDelaySugs }
+      for (const f of fillsOfKind(app.proj.venue.fills, kind)) {
         const d = delayById.get(f.id)
         if (d) {
           f.delayMs = Number(d.delayMs.toFixed(1))
@@ -256,7 +260,7 @@
     } catch (e) {
       fillSuggestError = e instanceof Error ? e.message : String(e)
     } finally {
-      fillApplying = false
+      fillApplying = null
     }
   }
 </script>
@@ -442,260 +446,276 @@
           onclick={() => app.toggleSolo('sub')}
         >単独</button>
       </div>
-      <div class="bus-row">
-        <span class="bus-name">補助{#if fillCount === 0}<span class="bus-off">(なし)</span>{/if}</span>
-        <button
-          type="button"
-          class="bus-btn mute"
-          class:active={allFillsMuted}
-          aria-pressed={allFillsMuted}
-          disabled={fillCount === 0 && !allFillsMuted}
-          aria-label="補助スピーカーをすべてミュート"
-          onclick={() => app.toggleAllFillsMute()}
-        >ミュート</button>
-        <button
-          type="button"
-          class="bus-btn solo"
-          class:active={solo === 'fill'}
-          aria-pressed={solo === 'fill'}
-          disabled={fillCount === 0 && solo !== 'fill'}
-          aria-label="補助スピーカーを単独再生"
-          onclick={() => app.toggleSolo('fill')}
-        >単独</button>
-      </div>
+      {#each FILL_KINDS as k (k.kind)}
+        {@const count = fillsOfKind(fills, k.kind).length}
+        {@const allMuted = areAllFillsMuted(app.proj.venue, k.kind)}
+        <div class="bus-row">
+          <span class="bus-name">{k.label}{#if count === 0}<span class="bus-off">(なし)</span>{/if}</span>
+          <button
+            type="button"
+            class="bus-btn mute"
+            class:active={allMuted}
+            aria-pressed={allMuted}
+            disabled={count === 0}
+            aria-label={`${k.label}をすべてミュート`}
+            onclick={() => app.toggleFillsMute(k.kind)}
+          >ミュート</button>
+          <button
+            type="button"
+            class="bus-btn solo"
+            class:active={solo === k.solo}
+            aria-pressed={solo === k.solo}
+            disabled={count === 0 && solo !== k.solo}
+            aria-label={`${k.label}を単独再生`}
+            onclick={() => app.toggleSolo(k.solo)}
+          >単独</button>
+        </div>
+      {/each}
     </div>
 
     <h2 class="seat">補助スピーカー</h2>
-    {#if fillCount === 0}
-      <button type="button" class="suggest-btn" onclick={() => app.addDefaultFrontFills()}>
-        フロントフィルを追加
-      </button>
-    {:else}
-      <div class="fill-section">
-        <div class="fill-actions">
-          <button
-            type="button"
-            class="fill-action-btn"
-            disabled={fillApplying || app.proj.venue.speakers.length === 0}
-            onclick={() => applyAllFillSuggestions()}
-          >
-            {fillApplying ? '計算中…' : '遅延と音量を提案どおりに直す'}
-          </button>
-          <button
-            type="button"
-            class="danger fill-del-all"
-            onclick={() => app.clearAllFills()}
-          >
-            全部削除
-          </button>
-        </div>
-
-        {#if fillLoudWarning}
-          <div class="fill-warn" role="status">
-            {fillLoudWarning}{#if fillMinusMainDb !== null}（代表席 フィル−メイン {fmtSigned(fillMinusMainDb)} dB）{/if}
-          </div>
-        {/if}
-        {#if fillSuggestError}
-          <div class="suggest-err" role="alert">{fillSuggestError}</div>
-        {/if}
-
-        <div class="fill-list">
-          {#each fills as f, i (f.id)}
-            {@const isOpen = Boolean(openFillIds[f.id])}
-            {@const dWarnings = getFillDelayWarnings(f.delayMs, fillDelaySugs[f.id])}
-            <div class="fill-card" class:muted-card={Boolean(f.muted)}>
-              <button
-                type="button"
-                class="fill-fold"
-                aria-expanded={isOpen}
-                aria-label={`${f.id} の設定を${isOpen ? '閉じる' : '開く'}`}
-                onclick={() => toggleFillOpen(f.id)}
-              >
-                <span class="fill-fold-title">
-                  {isOpen ? '▾' : '▸'} <strong>{f.id}</strong>
-                  {#if dWarnings.length > 0}<span class="fill-warn-dot" title={dWarnings[0].message}>⚠</span>{/if}
-                  {#if f.muted}<span class="fill-badge">ミュート</span>{/if}
-                </span>
-                <span class="meta-inline">{fmtSigned(f.gainDb)} dB / {f.delayMs.toFixed(1)} ms</span>
-              </button>
-
-              {#if isOpen}
-                <div class="fill-body">
-                  {#each dWarnings as w (w.kind)}
-                    <div class="fill-warn" role="status">{w.message}</div>
-                  {/each}
-
-                  <div class="fill-grid-3">
-                    <label>
-                      <span>横 x (m)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={-(preset?.widthM ?? 80) / 2}
-                        max={(preset?.widthM ?? 80) / 2}
-                        value={f.x}
-                        onchange={(e) => updateFillNum(f, 'x', e.currentTarget)}
-                        aria-label={`${f.id} の横位置 x`}
-                      />
-                    </label>
-                    <label>
-                      <span>奥 y (m)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={-FILL_STAGE_DEPTH}
-                        max={preset?.depthM ?? 70}
-                        value={f.y}
-                        onchange={(e) => updateFillNum(f, 'y', e.currentTarget)}
-                        aria-label={`${f.id} の奥位置 y`}
-                      />
-                    </label>
-                    <label>
-                      <span>高さ z (m)</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min={FILL_Z_MIN}
-                        max={fillMaxZ}
-                        value={f.z}
-                        onchange={(e) => updateFillNum(f, 'z', e.currentTarget)}
-                        aria-label={`${f.id} の高さ z`}
-                      />
-                    </label>
-                  </div>
-
-                  <div class="fill-grid-3">
-                    <label>
-                      <span>向き°</span>
-                      <input
-                        type="number"
-                        step="5"
-                        min={FILL_YAW_MIN}
-                        max={FILL_YAW_MAX}
-                        value={f.aimYawDeg ?? 0}
-                        onchange={(e) => updateFillNum(f, 'aimYawDeg', e.currentTarget)}
-                        aria-label={`${f.id} の水平の向き`}
-                      />
-                    </label>
-                    <label>
-                      <span>傾き°</span>
-                      <input
-                        type="number"
-                        step="1"
-                        min={FILL_TILT_MIN}
-                        max={FILL_TILT_MAX}
-                        value={f.aimTiltDeg ?? 0}
-                        onchange={(e) => updateFillNum(f, 'aimTiltDeg', e.currentTarget)}
-                        aria-label={`${f.id} の上下の傾き`}
-                      />
-                    </label>
-                    <label>
-                      <span>入力</span>
-                      <select
-                        value={sanitizeFillInput(f.input)}
-                        onchange={(e) => updateFillInput(f, e.currentTarget.value)}
-                        aria-label={`${f.id} の入力チャンネル`}
-                      >
-                        <option value="mono">左右の合計</option>
-                        <option value="left">左</option>
-                        <option value="right">右</option>
-                      </select>
-                    </label>
-                  </div>
-
-                  <div class="fill-grid-3">
-                    <label>
-                      <span>音量 (dB)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={FILL_GAIN_MIN}
-                        max={FILL_GAIN_MAX}
-                        value={f.gainDb}
-                        onchange={(e) => updateFillNum(f, 'gainDb', e.currentTarget)}
-                        aria-label={`${f.id} の音量`}
-                      />
-                    </label>
-                    <label>
-                      <span>遅延 (ms)</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min={FILL_DELAY_MIN}
-                        max={FILL_DELAY_MAX}
-                        value={f.delayMs}
-                        onchange={(e) => updateFillNum(f, 'delayMs', e.currentTarget)}
-                        aria-label={`${f.id} の遅延`}
-                      />
-                    </label>
-                    <label>
-                      <span>低域カット (Hz)</span>
-                      <input
-                        type="number"
-                        step="10"
-                        min={FILL_LOWCUT_MIN}
-                        max={FILL_LOWCUT_MAX}
-                        value={f.lowCutHz}
-                        onchange={(e) => updateFillNum(f, 'lowCutHz', e.currentTarget)}
-                        aria-label={`${f.id} の低域カット周波数`}
-                      />
-                    </label>
-                  </div>
-
-                  <div class="fill-grid-2">
-                    <label>
-                      <span>水平の開き°</span>
-                      <input
-                        type="number"
-                        step="5"
-                        min={FILL_HORIZ_MIN}
-                        max={FILL_HORIZ_MAX}
-                        value={f.horizDeg}
-                        onchange={(e) => updateFillNum(f, 'horizDeg', e.currentTarget)}
-                        aria-label={`${f.id} の水平の開き角`}
-                      />
-                    </label>
-                    <label>
-                      <span>垂直の開き°</span>
-                      <input
-                        type="number"
-                        step="5"
-                        min={FILL_VERT_MIN}
-                        max={FILL_VERT_MAX}
-                        value={f.vertDeg}
-                        onchange={(e) => updateFillNum(f, 'vertDeg', e.currentTarget)}
-                        aria-label={`${f.id} の垂直の開き角`}
-                      />
-                    </label>
-                  </div>
-
-                  <div class="fill-card-actions">
-                    <button
-                      type="button"
-                      class="bus-btn mute"
-                      class:active={Boolean(f.muted)}
-                      aria-pressed={Boolean(f.muted)}
-                      aria-label={`${f.id} をミュート`}
-                      onclick={() => (f.muted = !f.muted)}
-                    >
-                      ミュート
-                    </button>
-                    <button
-                      type="button"
-                      class="danger"
-                      aria-label={`${f.id} を削除`}
-                      onclick={() => removeFill(i)}
-                    >
-                      削除
-                    </button>
-                  </div>
-                </div>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      </div>
+    {#if fillSuggestError}
+      <div class="suggest-err" role="alert">{fillSuggestError}</div>
     {/if}
+    {#each FILL_KINDS as k (k.kind)}
+      {@const kindFills = fillsOfKind(fills, k.kind)}
+      {#if kindFills.length === 0}
+        <button type="button" class="suggest-btn fill-add" onclick={() => app.addDefaultFills(k.kind)}>
+          {k.label}を追加
+        </button>
+      {:else}
+        {@const gainSug = fillGainSugs[k.kind]}
+        {@const loudWarning = getFillLoudWarning(gainSug, k.kind)}
+        {@const minusMainDb = computeFillMinusMainDb(gainSug)}
+        {@const coverageHint = k.kind === 'side' ? getSideCoverageHint(gainSug) : ''}
+        <div class="fill-section" role="group" aria-label={k.label}>
+          <div class="fill-kind">{k.label}</div>
+          <div class="fill-actions">
+            <button
+              type="button"
+              class="fill-action-btn"
+              disabled={fillApplying !== null || app.proj.venue.speakers.length === 0}
+              onclick={() => applyFillSuggestions(k.kind)}
+            >
+              {fillApplying === k.kind ? '計算中…' : '遅延と音量を提案どおりに直す'}
+            </button>
+            <button
+              type="button"
+              class="danger fill-del-all"
+              aria-label={`${k.label}を全部削除`}
+              onclick={() => app.clearFills(k.kind)}
+            >
+              全部削除
+            </button>
+          </div>
+
+          {#if loudWarning}
+            <div class="fill-warn" role="status">
+              {loudWarning}{#if minusMainDb !== null}（代表席 補助−メイン {fmtSigned(minusMainDb)} dB）{/if}
+            </div>
+          {/if}
+          {#if coverageHint}
+            <div class="fill-warn" role="status">{coverageHint}</div>
+          {/if}
+
+          <div class="fill-list">
+            {#each kindFills as f (f.id)}
+              {@const isOpen = Boolean(openFillIds[f.id])}
+              {@const dWarnings = getFillDelayWarnings(f.delayMs, fillDelaySugs[f.id])}
+              <div class="fill-card" class:muted-card={Boolean(f.muted)}>
+                <button
+                  type="button"
+                  class="fill-fold"
+                  aria-expanded={isOpen}
+                  aria-label={`${f.id} の設定を${isOpen ? '閉じる' : '開く'}`}
+                  onclick={() => toggleFillOpen(f.id)}
+                >
+                  <span class="fill-fold-title">
+                    {isOpen ? '▾' : '▸'} <strong>{f.id}</strong>
+                    {#if dWarnings.length > 0}<span class="fill-warn-dot" title={dWarnings[0].message}>⚠</span>{/if}
+                    {#if f.muted}<span class="fill-badge">ミュート</span>{/if}
+                  </span>
+                  <span class="meta-inline">{fmtSigned(f.gainDb)} dB / {f.delayMs.toFixed(1)} ms</span>
+                </button>
+
+                {#if isOpen}
+                  <div class="fill-body">
+                    {#each dWarnings as w (w.kind)}
+                      <div class="fill-warn" role="status">{w.message}</div>
+                    {/each}
+
+                    <div class="fill-grid-3">
+                      <label>
+                        <span>横 x (m)</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={-(preset?.widthM ?? 80) / 2}
+                          max={(preset?.widthM ?? 80) / 2}
+                          value={f.x}
+                          onchange={(e) => updateFillNum(f, 'x', e.currentTarget)}
+                          aria-label={`${f.id} の横位置 x`}
+                        />
+                      </label>
+                      <label>
+                        <span>奥 y (m)</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={-FILL_STAGE_DEPTH}
+                          max={preset?.depthM ?? 70}
+                          value={f.y}
+                          onchange={(e) => updateFillNum(f, 'y', e.currentTarget)}
+                          aria-label={`${f.id} の奥位置 y`}
+                        />
+                      </label>
+                      <label>
+                        <span>高さ z (m)</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={FILL_Z_MIN}
+                          max={fillMaxZ}
+                          value={f.z}
+                          onchange={(e) => updateFillNum(f, 'z', e.currentTarget)}
+                          aria-label={`${f.id} の高さ z`}
+                        />
+                      </label>
+                    </div>
+
+                    <div class="fill-grid-3">
+                      <label>
+                        <span>向き°</span>
+                        <input
+                          type="number"
+                          step="5"
+                          min={FILL_YAW_MIN}
+                          max={FILL_YAW_MAX}
+                          value={f.aimYawDeg ?? 0}
+                          onchange={(e) => updateFillNum(f, 'aimYawDeg', e.currentTarget)}
+                          aria-label={`${f.id} の水平の向き`}
+                        />
+                      </label>
+                      <label>
+                        <span>傾き°</span>
+                        <input
+                          type="number"
+                          step="1"
+                          min={FILL_TILT_MIN}
+                          max={FILL_TILT_MAX}
+                          value={f.aimTiltDeg ?? 0}
+                          onchange={(e) => updateFillNum(f, 'aimTiltDeg', e.currentTarget)}
+                          aria-label={`${f.id} の上下の傾き`}
+                        />
+                      </label>
+                      <label>
+                        <span>入力</span>
+                        <select
+                          value={sanitizeFillInput(f.input)}
+                          onchange={(e) => updateFillInput(f, e.currentTarget.value)}
+                          aria-label={`${f.id} の入力チャンネル`}
+                        >
+                          <option value="mono">左右の合計</option>
+                          <option value="left">左</option>
+                          <option value="right">右</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div class="fill-grid-3">
+                      <label>
+                        <span>音量 (dB)</span>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={FILL_GAIN_MIN}
+                          max={FILL_GAIN_MAX}
+                          value={f.gainDb}
+                          onchange={(e) => updateFillNum(f, 'gainDb', e.currentTarget)}
+                          aria-label={`${f.id} の音量`}
+                        />
+                      </label>
+                      <label>
+                        <span>遅延 (ms)</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={FILL_DELAY_MIN}
+                          max={FILL_DELAY_MAX}
+                          value={f.delayMs}
+                          onchange={(e) => updateFillNum(f, 'delayMs', e.currentTarget)}
+                          aria-label={`${f.id} の遅延`}
+                        />
+                      </label>
+                      <label>
+                        <span>低域カット (Hz)</span>
+                        <input
+                          type="number"
+                          step="10"
+                          min={FILL_LOWCUT_MIN}
+                          max={FILL_LOWCUT_MAX}
+                          value={f.lowCutHz}
+                          onchange={(e) => updateFillNum(f, 'lowCutHz', e.currentTarget)}
+                          aria-label={`${f.id} の低域カット周波数`}
+                        />
+                      </label>
+                    </div>
+
+                    <div class="fill-grid-2">
+                      <label>
+                        <span>水平の開き°</span>
+                        <input
+                          type="number"
+                          step="5"
+                          min={FILL_HORIZ_MIN}
+                          max={FILL_HORIZ_MAX}
+                          value={f.horizDeg}
+                          onchange={(e) => updateFillNum(f, 'horizDeg', e.currentTarget)}
+                          aria-label={`${f.id} の水平の開き角`}
+                        />
+                      </label>
+                      <label>
+                        <span>垂直の開き°</span>
+                        <input
+                          type="number"
+                          step="5"
+                          min={FILL_VERT_MIN}
+                          max={FILL_VERT_MAX}
+                          value={f.vertDeg}
+                          onchange={(e) => updateFillNum(f, 'vertDeg', e.currentTarget)}
+                          aria-label={`${f.id} の垂直の開き角`}
+                        />
+                      </label>
+                    </div>
+
+                    <div class="fill-card-actions">
+                      <button
+                        type="button"
+                        class="bus-btn mute"
+                        class:active={Boolean(f.muted)}
+                        aria-pressed={Boolean(f.muted)}
+                        aria-label={`${f.id} をミュート`}
+                        onclick={() => (f.muted = !f.muted)}
+                      >
+                        ミュート
+                      </button>
+                      <button
+                        type="button"
+                        class="danger"
+                        aria-label={`${f.id} を削除`}
+                        onclick={() => removeFill(f.id)}
+                      >
+                        削除
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    {/each}
   {/if}
 </section>
 
@@ -733,6 +753,8 @@
   .bus-btn.mute.active { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, var(--bg)); }
   .bus-btn.solo.active { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
   .fill-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .fill-kind { font-size: 11px; font-weight: 600; color: var(--text); }
+  .fill-section + .fill-section, .fill-section + .fill-add, .fill-add + .fill-section, .fill-add + .fill-add { margin-top: 8px; }
   .fill-actions { display: flex; flex-wrap: wrap; gap: 5px; }
   .fill-action-btn { flex: 1 1 auto; font-size: 11px; padding: 4px 6px; white-space: normal; line-height: 1.25; }
   .fill-del-all { font-size: 11px; padding: 4px 8px; white-space: nowrap; }

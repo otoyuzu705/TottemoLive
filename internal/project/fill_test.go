@@ -83,7 +83,7 @@ func TestFillNormalize(t *testing.T) {
 	p.Venue.Solo = "invalid"
 	p.Venue.Fills = []project.Fill{
 		{
-			ID: "", Kind: "side",
+			ID: "", Kind: "unknown",
 			X: math.NaN(), Y: math.Inf(1), Z: math.Inf(-1),
 			AimYawDeg: math.NaN(), AimTiltDeg: math.Inf(1),
 			Input: "center", GainDb: -99, DelayMs: 500,
@@ -109,6 +109,14 @@ func TestFillNormalize(t *testing.T) {
 
 	if p.Venue.Solo != project.SoloNone {
 		t.Errorf("solo = %q, want empty", p.Venue.Solo)
+	}
+
+	side := project.New()
+	side.Venue.Solo = project.SoloSide
+	side.Venue.Fills = []project.Fill{{ID: "SL", Kind: project.FillKindSide}}
+	side.Normalize()
+	if side.Venue.Solo != project.SoloSide || side.Venue.Fills[0].Kind != project.FillKindSide {
+		t.Errorf("side kind/solo not kept: %q/%q", side.Venue.Fills[0].Kind, side.Venue.Solo)
 	}
 
 	// ID重複・空の解消
