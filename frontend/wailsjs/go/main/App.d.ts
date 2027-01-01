@@ -11,6 +11,8 @@ export function AddAudioFiles(arg1:Array<string>):Promise<Array<main.SourceInfo>
 
 export function AddDefaultFrontFills(arg1:project.Project):Promise<project.Project>;
 
+export function AddDefaultSideArrays(arg1:project.Project):Promise<project.Project>;
+
 export function AlignSubArray(arg1:project.Project):Promise<main.SubAlignResult>;
 
 export function ApplySoundPreset(arg1:project.Project,arg2:string):Promise<project.Project>;
@@ -79,4 +81,4 @@ export function SuggestArray(arg1:project.Project):Promise<render.ArraySuggestio
 
 export function SuggestFillDelay(arg1:project.Project,arg2:number):Promise<venue.FillDelaySuggestion>;
 
-export function SuggestFillGain(arg1:project.Project):Promise<render.FillGainSuggestion>;
+export function SuggestFillGain(arg1:project.Project,arg2:string):Promise<render.FillGainSuggestion>;

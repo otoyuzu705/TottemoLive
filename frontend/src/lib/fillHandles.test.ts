@@ -5,6 +5,7 @@ import {
   FILL_SHAPE_W_UNITS,
   computeFillHandleLayouts,
   groupSideFills,
+  sideFillDisplayY,
   stepFillSideZ,
   stepFillTop,
 } from './fillHandles.ts'
@@ -75,4 +76,16 @@ test('stepFillTop and stepFillSideZ clamp properly and support Shift', () => {
   assert.equal(stepFillSideZ(0.05, 'ArrowDown', false, 25), 0)
   assert.equal(stepFillSideZ(24.5, 'ArrowUp', true, 25), 25)
   assert.equal(stepFillSideZ(1.4, 'ArrowLeft', false, 25), null)
+})
+
+test('side arrays get their own group and are drawn beside the main PA handle', () => {
+  const groups = groupSideFills([
+    { id: 'SL', kind: 'side', y: 0, z: 8 },
+    { id: 'SR', kind: 'side', y: 0, z: 8 },
+    { id: 'FF1', kind: 'front', y: 0, z: 8 },
+  ])
+  assert.deepEqual(groups.map((g) => g.indices), [[0, 1], [2]])
+  assert.equal(groups[0].label, 'サイド×2 8.0m')
+  assert.equal(sideFillDisplayY(0, 8, [{ y: 0, z: 8 }], 1), -2.8)
+  assert.equal(sideFillDisplayY(0, 1.4, [{ y: 0, z: 8 }], 1), 0)
 })

@@ -5,6 +5,7 @@ import {
   sampleGridDb,
   type ColorStop,
 } from './subHeatmap.ts'
+import { FILL_KINDS, fillKindOf, isFillAudible, isMainAudible, sanitizeVenueSolo, type FillKind } from './fills.ts'
 import type { render } from '../../wailsjs/go/models'
 
 export type HeatmapMode = 'off' | 'sub' | 'main'
@@ -52,6 +53,7 @@ export interface MainHeatmapSpatialLike {
 
 export interface MainHeatmapFillLike {
   id?: string
+  kind?: string
   x: number
   y: number
   z: number
@@ -100,6 +102,7 @@ export type MainTargetSelection =
   | { kind: 'all' }
   | { kind: 'main' }
   | { kind: 'fill' }
+  | { kind: 'fillKind'; fillKind: FillKind }
   | { kind: 'speaker'; id: string }
   | { kind: 'fillSingle'; id: string }
 
@@ -117,7 +120,7 @@ export interface MainTargetRequestFields {
 
 export interface MainDiffBaselineVenueLike {
   speakers: readonly { id: string }[]
-  fills?: readonly { id: string; muted?: boolean }[]
+  fills?: readonly { id: string; kind?: string; muted?: boolean }[]
   mainMuted?: boolean
   subMuted?: boolean
   solo?: string
@@ -126,6 +129,7 @@ export interface MainDiffBaselineVenueLike {
 export function isSameMainTargetSelection(a: MainTargetSelection, b: MainTargetSelection): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'speaker' && b.kind === 'speaker') return a.id === b.id
+  if (a.kind === 'fillKind' && b.kind === 'fillKind') return a.fillKind === b.fillKind
   if (a.kind === 'fillSingle' && b.kind === 'fillSingle') return a.id === b.id
   return true
 }
@@ -146,6 +150,8 @@ export function resolveMainTargetRequestFields(
       return { target: 'main', speakerIndex: -1 }
     case 'fill':
       return { target: 'fill', speakerIndex: -1 }
+    case 'fillKind':
+      return { target: sel.fillKind, speakerIndex: -1 }
     case 'speaker': {
       const idx = speakers.findIndex((s) => s.id === sel.id)
       return idx >= 0 ? { target: '', speakerIndex: idx } : null
@@ -165,6 +171,8 @@ export function formatMainTargetValue(sel: MainTargetSelection): string {
       return 'main'
     case 'fill':
       return 'fill'
+    case 'fillKind':
+      return sel.fillKind
     case 'speaker':
       return `speaker:${sel.id}`
     case 'fillSingle':
@@ -176,6 +184,7 @@ export function parseMainTargetValue(value: string): MainTargetSelection {
   if (value === 'all' || value === '-1') return { kind: 'all' }
   if (value === 'main') return { kind: 'main' }
   if (value === 'fill') return { kind: 'fill' }
+  if (value === 'front' || value === 'side') return { kind: 'fillKind', fillKind: value }
   if (value.startsWith('speaker:')) {
     const id = value.slice('speaker:'.length)
     return id ? { kind: 'speaker', id } : { kind: 'all' }
@@ -189,12 +198,12 @@ export function parseMainTargetValue(value: string): MainTargetSelection {
 
 /**
  * 分布の「対象」選択肢を作る。
- * フィルが無いときは「全台」+各メインスピーカーだけを返す。
+ * フィルが無いときは「全台」+各メインスピーカーだけを返す。種類別の選択肢は、2種類とも置いたときだけ出す。
  * 値には番号でなく ID を使い、削除・並べ替えでも別の台を指さないようにする。
  */
 export function buildMainTargetOptions(
   speakers: readonly { id: string }[],
-  fills: readonly { id: string }[] | undefined,
+  fills: readonly { id: string; kind?: string }[] | undefined,
 ): MainTargetOption[] {
   const fillList = fills ?? []
   if (fillList.length === 0) {
@@ -207,10 +216,18 @@ export function buildMainTargetOptions(
       })),
     ]
   }
+  const kinds = FILL_KINDS.filter((k) => fillList.some((f) => fillKindOf(f) === k.kind))
   return [
     { value: 'all', label: '全台+補助', selection: { kind: 'all' } },
     { value: 'main', label: 'メインだけ', selection: { kind: 'main' } },
     { value: 'fill', label: '補助だけ', selection: { kind: 'fill' } },
+    ...(kinds.length > 1
+      ? kinds.map((k) => ({
+          value: k.kind,
+          label: `${k.label}だけ`,
+          selection: { kind: 'fillKind' as const, fillKind: k.kind },
+        }))
+      : []),
     ...speakers.map((s) => ({
       value: `speaker:${s.id}`,
       label: s.id,
@@ -232,7 +249,7 @@ export function buildMainTargetOptions(
 export function sanitizeMainTarget(
   sel: MainTargetSelection,
   speakers: readonly { id: string }[],
-  fills?: readonly { id: string }[],
+  fills?: readonly { id: string; kind?: string }[],
 ): MainTargetSelection {
   const fillList = fills ?? []
   if (sel.kind === 'speaker') {
@@ -244,13 +261,18 @@ export function sanitizeMainTarget(
   if (sel.kind === 'fillSingle') {
     return fillList.some((f) => f.id === sel.id) ? sel : { kind: 'all' }
   }
+  if (sel.kind === 'fillKind') {
+    // 選んだ種類が無くなったら全台へ、もう一方だけが無くなったら同じ範囲の「補助だけ」へ戻す
+    if (!fillList.some((f) => fillKindOf(f) === sel.fillKind)) return { kind: 'all' }
+    return FILL_KINDS.every((k) => fillList.some((f) => fillKindOf(f) === k.kind)) ? sel : { kind: 'fill' }
+  }
   return sel
 }
 
 /**
  * 現在の対象について「比較元との差」を無効にする短い理由を返す(有効なら空文字)。
  * - 単体のスピーカー/フィルが比較元に無い(ID不一致)場合は無効。
- * - 対象「補助だけ」で、比較元にフィルが0台または補助が1台も鳴らない場合は無効。
+ * - 対象「補助だけ」(または種類別)で、比較元にフィルが0台または補助が1台も鳴らない場合は無効。
  */
 export function getMainDiffDisabledReason(
   sel: MainTargetSelection,
@@ -267,16 +289,15 @@ export function getMainDiffDisabledReason(
     if (!baseFills.some((f) => f.id === sel.id)) {
       return '比較元にこの補助スピーカーがありません'
     }
-  } else if (sel.kind === 'fill') {
-    if (baseFills.length === 0) {
-      return '比較元に補助スピーカーがありません'
+  } else if (sel.kind === 'fill' || sel.kind === 'fillKind') {
+    const targetFills = sel.kind === 'fill' ? baseFills : baseFills.filter((f) => fillKindOf(f) === sel.fillKind)
+    if (targetFills.length === 0) {
+      return sel.kind === 'fill'
+        ? '比較元に補助スピーカーがありません'
+        : `比較元に${FILL_KINDS.find((k) => k.kind === sel.fillKind)?.label}がありません`
     }
-    const solo =
-      baselineVenue.solo === 'main' || baselineVenue.solo === 'sub' || baselineVenue.solo === 'fill'
-        ? baselineVenue.solo
-        : ''
-    const anyAudible = baseFills.some((f) => (solo !== '' ? solo === 'fill' : !f.muted))
-    if (!anyAudible) {
+    const solo = sanitizeVenueSolo(baselineVenue.solo)
+    if (!targetFills.some((f) => isFillAudible({ solo }, f))) {
       return '比較元で補助が鳴っていません'
     }
   }
@@ -585,7 +606,6 @@ function mainCommonProjectKeyParts(
   const target = req.target ?? ''
   const fillIdx = req.fillIndex !== undefined && req.fillIndex !== null && req.fillIndex >= 0 ? req.fillIndex : null
   const fills = p.venue.fills ?? []
-  const solo = p.venue.solo === 'main' || p.venue.solo === 'sub' || p.venue.solo === 'fill' ? p.venue.solo : ''
 
   // Go MainHeatmapFor / MainSeatLevelFor の分岐に合わせて、結果に影響する系統・フィルだけを含める。
   // subMuted や、対象外・ミュート済みのフィル、fill.id はキーに含めない。
@@ -598,11 +618,13 @@ function mainCommonProjectKeyParts(
     targetKeyPart = 'main'
   } else if (target === 'fill') {
     targetKeyPart = ['fillAll', fills.map(fillKeyTuple)]
+  } else if (target === 'front' || target === 'side') {
+    targetKeyPart = ['fillAll', fills.filter((f) => fillKindOf(f) === target).map(fillKeyTuple)]
   } else if (req.speakerIndex >= 0) {
     targetKeyPart = ['spk', req.speakerIndex]
   } else {
-    const mainOn = solo !== '' ? solo === 'main' : !p.venue.mainMuted
-    const audibleFills = fills.filter((f) => (solo !== '' ? solo === 'fill' : !f.muted))
+    const mainOn = isMainAudible({ speakers: p.venue.speakers, mainMuted: p.venue.mainMuted, solo: p.venue.solo })
+    const audibleFills = fills.filter((f) => isFillAudible({ solo: p.venue.solo }, f))
     if (mainOn && audibleFills.length > 0) {
       const subCount = p.venue.subs?.length ?? 0
       const subsActive = p.sub?.enabled === 'on' && subCount > 0

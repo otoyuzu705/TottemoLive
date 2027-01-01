@@ -37,6 +37,17 @@ type FillGainSuggestion struct {
 	BandsHz                []float64    `json:"bandsHz"`                // 計算に使った 1/3 オクターブ中心周波数
 }
 
+// DefaultSideArrayTargetRelDb は DefaultSideArrays・音量提案で使うサイドアレイの目標レベル差(dB、基準メイン比)。
+const DefaultSideArrayTargetRelDb = -3.0
+
+// fillGainRefPointsFor は種類ごとの音量提案の代表席を返す。
+func fillGainRefPointsFor(pr venue.Preset, kind string, fills []project.Fill) [][3]float64 {
+	if kind == project.FillKindSide {
+		return venue.SideArrayRefPoints(pr, fills)
+	}
+	return fillGainRefPoints(pr, fills)
+}
+
 // fillGainRefPoints は代表席(各フィルの正面と隣接フィル間の中央線、奥行きは 5 m と前方 15% の小さいほう、高さ 1.2 m)を返す。
 func fillGainRefPoints(pr venue.Preset, fills []project.Fill) [][3]float64 {
 	if len(fills) == 0 {
@@ -64,16 +75,26 @@ func fillGainRefPoints(pr venue.Preset, fills []project.Fill) [][3]float64 {
 	return pts
 }
 
-// SuggestFillGain は全フィルに共通のゲイン(dB)を提案する。
-// 代表席(フィル間の中央線と各フィルの正面、奥行きは 5 m と客席の前方 15% の小さいほう、耳の高さ 1.2 m)で、
+// SuggestFillGain は全フロントフィルに共通のゲイン(dB)を提案する(SuggestFillGainFor の front)。
+func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (FillGainSuggestion, error) {
+	return SuggestFillGainFor(p, pr, project.FillKindFront, targetRelDb)
+}
+
+// SuggestFillGainFor は種類 kind の補助スピーカー全台に共通のゲイン(dB)を提案する。ほかの種類の補助は計算に入れない。
+// 代表席は、front ではフィル間の中央線と各フィルの正面(奥行きは 5 m と客席の前方 15% の小さいほう)、
+// side では客席の左右端寄り(venue.SideArrayRefPoints)。耳の高さはどちらも 1.2 m。代表席で、
 // 1〜4 kHz の 1/3 オクターブ帯域の平均パワーについて、フィルの合計が
 // 「代表席でのメインの合計 + targetRelDb」と「客席中央でのメイン全台の合計 + targetRelDb」の大きいほうに
 // なるように決める(計算は main_heatmap.go と同じ spatial.DirectBandModel / uncorrelated 規則、
 // LR4・遅延・入力重み込み)。範囲外(-40..12 dB)は丸めて Capped=true を返す。
 // 結果はリスナー位置(p.Listener)やミュート・Solo に依らない。
-func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (FillGainSuggestion, error) {
+func SuggestFillGainFor(p project.Project, pr venue.Preset, kind string, targetRelDb float64) (FillGainSuggestion, error) {
 	p = p.Clone()
 	p.Normalize()
+	if kind != project.FillKindFront && kind != project.FillKindSide {
+		return FillGainSuggestion{}, fmt.Errorf("render: unknown fill kind %q", kind)
+	}
+	p.Venue.Fills = project.FillsOfKind(p.Venue.Fills, kind)
 	if !isFinite(targetRelDb) {
 		return FillGainSuggestion{}, fmt.Errorf("render: invalid targetRelDb %v", targetRelDb)
 	}
@@ -84,7 +105,7 @@ func SuggestFillGain(p project.Project, pr venue.Preset, targetRelDb float64) (F
 		return FillGainSuggestion{}, fmt.Errorf("render: no fills for fill gain suggestion")
 	}
 
-	pts := fillGainRefPoints(pr, p.Venue.Fills)
+	pts := fillGainRefPointsFor(pr, kind, p.Venue.Fills)
 	centerPt := [3]float64{0, pr.DepthM * 0.5, 1.2}
 	pZero := p.Clone()
 	for i := range pZero.Venue.Fills {
@@ -232,6 +253,27 @@ func DefaultFrontFills(p project.Project, pr venue.Preset) []project.Fill {
 	return fills
 }
 
+// DefaultSideArrays は現在のプロジェクト p と会場プリセット pr に対するサイドアレイの初期配置を返す。
+// 配置と遅延は venue.DefaultSideArrayLayout、全台共通のゲインは SuggestFillGainFor(side, -3) の提案値。
+// 標準の会場プリセットおよび引数の p は変更しない。
+func DefaultSideArrays(p project.Project, pr venue.Preset) []project.Fill {
+	tmp := p.Clone()
+	tmp.Normalize()
+	if len(tmp.Venue.Speakers) == 0 {
+		tmp.Venue.Speakers = append([]project.Speaker(nil), pr.Speakers...)
+	}
+	sides := venue.DefaultSideArrayLayout(pr, tmp.Venue.Speakers)
+	tmp.Venue.Fills = sides
+	gain := defaultFrontFillFallbackGainDb
+	if sug, err := SuggestFillGainFor(tmp, pr, project.FillKindSide, DefaultSideArrayTargetRelDb); err == nil {
+		gain = sug.GainDb
+	}
+	for i := range sides {
+		sides[i].GainDb = gain
+	}
+	return sides
+}
+
 // mainAudible はメインPAが現在のミュート/Solo設定で鳴るかを返す。
 func mainAudible(p project.Project) bool {
 	if len(p.Venue.Speakers) == 0 {
@@ -257,9 +299,12 @@ func subAudible(p project.Project) bool {
 }
 
 // fillAudible はフィル f が現在のミュート/Solo設定で鳴るかを返す。
-// Solo が "fill" のときはミュートより優先し、他の系統の Solo のときは鳴らない。
+// 自分の種類の Solo(front は "fill"、side は "side")のときはミュートより優先し、他の系統の Solo のときは鳴らない。
 func fillAudible(v project.Venue, f project.Fill) bool {
 	if v.Solo != project.SoloNone {
+		if f.Kind == project.FillKindSide {
+			return v.Solo == project.SoloSide
+		}
 		return v.Solo == project.SoloFill
 	}
 	return !f.Muted

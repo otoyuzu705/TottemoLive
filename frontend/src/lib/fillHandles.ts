@@ -9,7 +9,7 @@ import {
   type Rect,
   type ViewBounds,
 } from './subHandles.ts'
-import { FILL_STAGE_DEPTH, FILL_Z_MIN } from './fills.ts'
+import { FILL_STAGE_DEPTH, FILL_Z_MIN, fillKindOf } from './fills.ts'
 
 // VenueMap.svelte の上面図 SVG と共有するフィル図形寸法(unit 倍率)
 export const FILL_SHAPE_W_UNITS = 1.9
@@ -180,6 +180,7 @@ export function computeFillHandleLayouts(
 
 export interface SideFillLike {
   id: string
+  kind?: string
   y: number
   z: number
   muted?: boolean
@@ -196,13 +197,28 @@ export interface SideFillGroup<T extends SideFillLike = SideFillLike> {
 }
 
 /**
- * 側面図で同じ奥行き(y)・高さ(z)に重なっているフィルを1つのつまみにまとめる。
+ * 側面図でメインPAのつまみと重なる補助(サイドアレイは同じ奥行き・高さに吊る)を、
+ * ステージ側へずらして描く位置(y)を返す。重ならなければ元の y のまま。
+ */
+export function sideFillDisplayY(
+  y: number,
+  z: number,
+  speakers: readonly { y: number; z: number }[],
+  sideUnit: number,
+): number {
+  const near = 2.1 * sideUnit
+  const hit = speakers.filter((s) => Math.hypot(s.y - y, s.z - z) < near)
+  return hit.length === 0 ? y : Math.min(...hit.map((s) => s.y)) - 2.8 * sideUnit
+}
+
+/**
+ * 側面図で同じ奥行き(y)・高さ(z)に重なっている同じ種類のフィルを1つのつまみにまとめる。
  */
 export function groupSideFills<T extends SideFillLike>(fills: readonly T[], eps = 0.05): SideFillGroup<T>[] {
   const groups: SideFillGroup<T>[] = []
   for (let i = 0; i < fills.length; i++) {
     const f = fills[i]
-    const existing = groups.find((g) => Math.abs(g.y - f.y) < eps && Math.abs(g.z - f.z) < eps)
+    const existing = groups.find((g) => fillKindOf(g.fills[0]) === fillKindOf(f) && Math.abs(g.y - f.y) < eps && Math.abs(g.z - f.z) < eps)
     if (existing) {
       existing.indices.push(i)
       existing.fills.push(f)
@@ -212,7 +228,7 @@ export function groupSideFills<T extends SideFillLike>(fills: readonly T[], eps 
   }
   for (const g of groups) {
     g.names = g.fills.map((f) => f.id).join('/')
-    g.label = g.fills.length > 1 ? `FF×${g.fills.length} ${g.z.toFixed(1)}m` : `${g.names} ${g.z.toFixed(1)}m`
+    g.label = g.fills.length > 1 ? `${fillKindOf(g.fills[0]) === 'side' ? 'サイド' : 'FF'}×${g.fills.length} ${g.z.toFixed(1)}m` : `${g.names} ${g.z.toFixed(1)}m`
   }
   return groups
 }

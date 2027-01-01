@@ -4,7 +4,17 @@ import { EventsOn, OnFileDrop } from '../../wailsjs/runtime/runtime'
 import type { main, params, project, render, venue } from '../../wailsjs/go/models'
 import { player } from './player.svelte'
 import { parseBandSeries, type BandSeries } from './spectrum'
-import { clearAllMuteAndSolo, areAllFillsMuted, fillLayoutKey, toggleVenueSolo } from './fills'
+import {
+  FILL_KINDS,
+  areAllFillsMuted,
+  clearAllMuteAndSolo,
+  fillLayoutKey,
+  fillsOfKind,
+  replaceFillsOfKind,
+  toggleVenueSolo,
+  type FillKind,
+  type VenueSolo,
+} from './fills'
 import type { HeatmapMode } from './mainHeatmap'
 import {
   consumeAppliedBaselineHandoff,
@@ -54,7 +64,7 @@ class AppState {
   suggestNotice = $state('')
   /** 提案適用時に VenueMap へ変更前の配置を比較元として引き渡す */
   appliedBaseline = $state<AppliedBaselineHandoff | null>(null)
-  /** フロントフィル追加時に、比較元が未設定なら追加前を比較元として引き渡す */
+  /** 補助スピーカーの追加時に、比較元が未設定なら追加前を比較元として引き渡す */
   pendingFillBaseline = $state<AppliedBaselineHandoff | null>(null)
   /** 提案プレビュー開始前の表示状態(VenueMap の作り直しを跨いで保持する) */
   suggestViewSnapshot: SuggestViewSnapshot | null = null
@@ -67,7 +77,8 @@ class AppState {
   private suggestSeq = 0
   private appliedBaselineSeq = 0
   private fillBaselineSeq = 0
-  private addFillSeq = 0
+  /** 種類ごとに数える(続けて両方を追加しても、先の結果を捨てない) */
+  private addFillSeq: Record<FillKind, number> = { front: 0, side: 0 }
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -275,17 +286,17 @@ class AppState {
     }
   }
 
-  // --- 補助スピーカー(フロントフィル)・ミュート/単独再生 ---
+  // --- 補助スピーカー(フロントフィル・サイドアレイ)・ミュート/単独再生 ---
 
-  async addDefaultFrontFills() {
+  async addDefaultFills(kind: FillKind) {
     if (!this.proj) return
     const beforeProj = $state.snapshot(this.proj) as project.Project
     const beforeLayoutKey = fillLayoutKey(beforeProj)
     const resetSeq = this.layoutResetSeq
-    const mine = ++this.addFillSeq
+    const mine = ++this.addFillSeq[kind]
     try {
-      const next = await Go.AddDefaultFrontFills(beforeProj)
-      if (mine !== this.addFillSeq || !this.proj || this.layoutResetSeq !== resetSeq) return
+      const next = await (kind === 'side' ? Go.AddDefaultSideArrays(beforeProj) : Go.AddDefaultFrontFills(beforeProj))
+      if (mine !== this.addFillSeq[kind] || !this.proj || this.layoutResetSeq !== resetSeq) return
       if (fillLayoutKey(this.proj) !== beforeLayoutKey) return
       // 既存の比較元がなければ追加前を比較元にする(VenueMap 側で判定)
       this.pendingFillBaseline = {
@@ -294,9 +305,10 @@ class AppState {
         presetId: beforeProj.venue.preset,
         resetSeq,
       }
-      this.proj.venue.fills = next.venue.fills
+      // 待つ間に編集された、もう一方の種類はそのまま残す
+      this.proj.venue.fills = replaceFillsOfKind(this.proj.venue.fills, kind, fillsOfKind(next.venue.fills, kind))
     } catch (e) {
-      if (mine === this.addFillSeq) this.fail(e)
+      if (mine === this.addFillSeq[kind]) this.fail(e)
     }
   }
 
@@ -308,10 +320,23 @@ class AppState {
     return cur
   }
 
-  clearAllFills() {
+  clearFills(kind: FillKind) {
     if (!this.proj) return
-    this.proj.venue.fills = []
-    if (this.proj.venue.solo === 'fill') this.proj.venue.solo = ''
+    this.proj.venue.fills = replaceFillsOfKind(this.proj.venue.fills, kind, [])
+    this.clearOrphanFillSolo()
+  }
+
+  removeFill(id: string) {
+    if (!this.proj) return
+    this.proj.venue.fills = (this.proj.venue.fills ?? []).filter((f) => f.id !== id)
+    this.clearOrphanFillSolo()
+  }
+
+  /** 単独再生中の種類が1台も無くなったら解除する(無音のままにしない) */
+  private clearOrphanFillSolo() {
+    if (!this.proj) return
+    const k = FILL_KINDS.find((k) => k.solo === this.proj?.venue.solo)
+    if (k && fillsOfKind(this.proj.venue.fills, k.kind).length === 0) this.proj.venue.solo = ''
   }
 
   clearMuteAndSolo() {
@@ -333,15 +358,15 @@ class AppState {
     this.proj.venue.subMuted = !this.proj.venue.subMuted
   }
 
-  toggleAllFillsMute() {
+  toggleFillsMute(kind: FillKind) {
     if (!this.proj) return
-    const fills = this.proj.venue.fills ?? []
+    const fills = fillsOfKind(this.proj.venue.fills, kind)
     if (fills.length === 0) return
-    const nextMuted = !areAllFillsMuted(this.proj.venue)
+    const nextMuted = !areAllFillsMuted(this.proj.venue, kind)
     for (const f of fills) f.muted = nextMuted
   }
 
-  toggleSolo(target: 'main' | 'sub' | 'fill') {
+  toggleSolo(target: Exclude<VenueSolo, ''>) {
     if (!this.proj) return
     this.proj.venue.solo = toggleVenueSolo(this.proj.venue.solo, target)
   }

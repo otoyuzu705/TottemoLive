@@ -37,7 +37,8 @@ const (
 	SubGainMinDb  = -24.0
 	SubGainMaxDb  = 12.0
 
-	FillKindFront = "front"
+	FillKindFront = "front" // フロントフィル(ステージ前端から前方の席を補う)
+	FillKindSide  = "side"  // サイドアレイ(メインの外側に吊り、左右端の席を補う)
 
 	FillInputMono  = "mono"
 	FillInputLeft  = "left"
@@ -46,7 +47,8 @@ const (
 	SoloNone = ""
 	SoloMain = "main"
 	SoloSub  = "sub"
-	SoloFill = "fill"
+	SoloFill = "fill" // フロントフィル(サイドアレイを足す前のプロジェクトと同じ意味を保つ)
+	SoloSide = "side" // サイドアレイ
 
 	FillGainMinDb     = -40.0
 	FillGainMaxDb     = 12.0
@@ -82,10 +84,10 @@ type Speaker struct {
 	SubGainDb   float64 `json:"subGainDb,omitempty"`   // サブ専用(physical時のみ): 個別ゲイン(dB, -24..12)
 }
 
-// Fill は補助スピーカー(フロントフィルなど)。メインPA(Speakers)・サブ(Subs)とは別リストで扱う。
+// Fill は補助スピーカー(フロントフィル・サイドアレイ)。メインPA(Speakers)・サブ(Subs)とは別リストで扱う。
 type Fill struct {
 	ID         string  `json:"id"`
-	Kind       string  `json:"kind"` // "front" のみ(空・未知は "front")
+	Kind       string  `json:"kind"` // "front" / "side"(空・未知は "front")
 	X          float64 `json:"x"`
 	Y          float64 `json:"y"`
 	Z          float64 `json:"z"`
@@ -101,7 +103,7 @@ type Fill struct {
 }
 
 // Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)、Fills は補助スピーカーの位置。
-// Solo が空でないときは、指定された系統("main" / "sub" / "fill")だけを鳴らす(ミュートより優先)。
+// Solo が空でないときは、指定された系統("main" / "sub" / "fill"(フロントフィル) / "side")だけを鳴らす(ミュートより優先)。
 type Venue struct {
 	Preset    string    `json:"preset"`
 	Speakers  []Speaker `json:"speakers"`
@@ -257,7 +259,7 @@ func (p *Project) Normalize() {
 	normalizeSubSpeakers(p.Venue.Speakers)
 	normalizeFills(p.Venue.Fills)
 	switch p.Venue.Solo {
-	case SoloNone, SoloMain, SoloSub, SoloFill:
+	case SoloNone, SoloMain, SoloSub, SoloFill, SoloSide:
 	default:
 		p.Venue.Solo = SoloNone
 	}
@@ -295,6 +297,17 @@ func clampFiniteDefaultZero(v, lo, hi, def float64) float64 {
 	return v
 }
 
+// FillsOfKind は指定した種類の補助スピーカーだけを、元の順序で新しいスライスに入れて返す。
+func FillsOfKind(fills []Fill, kind string) []Fill {
+	var out []Fill
+	for _, f := range fills {
+		if f.Kind == kind {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func normalizeFills(fills []Fill) {
 	seen := make(map[string]bool, len(fills))
 	for i := range fills {
@@ -310,7 +323,7 @@ func normalizeFills(fills []Fill) {
 		seen[id] = true
 		f.ID = id
 
-		if f.Kind != FillKindFront {
+		if f.Kind != FillKindSide {
 			f.Kind = FillKindFront
 		}
 		if !isFinite(f.X) {

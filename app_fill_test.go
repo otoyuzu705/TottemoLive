@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"tottemolive/internal/project"
 	"tottemolive/internal/render"
 	"tottemolive/internal/spatial"
 )
@@ -42,7 +43,7 @@ func TestAppFillMethodsAndSuggestArrayMainsOnly(t *testing.T) {
 	}
 
 	// 3. SuggestFillGain
-	gSug, err := a.SuggestFillGain(pWith)
+	gSug, err := a.SuggestFillGain(pWith, project.FillKindFront)
 	if err != nil {
 		t.Fatalf("SuggestFillGain failed: %v", err)
 	}
@@ -52,7 +53,7 @@ func TestAppFillMethodsAndSuggestArrayMainsOnly(t *testing.T) {
 	if want := (gSug.FillZeroDb + gSug.GainDb) - gSug.MainDb; math.Abs(gSug.FillMinusMainDb-want) > 1e-9 {
 		t.Errorf("FillMinusMainDb=%v != %v", gSug.FillMinusMainDb, want)
 	}
-	if _, err := a.SuggestFillGain(p); err == nil {
+	if _, err := a.SuggestFillGain(p, project.FillKindFront); err == nil {
 		t.Error("expected error for SuggestFillGain with no fills")
 	}
 
@@ -65,7 +66,7 @@ func TestAppFillMethodsAndSuggestArrayMainsOnly(t *testing.T) {
 	if _, err := a.SuggestFillDelay(bad, 0); err == nil {
 		t.Error("expected error for unknown preset in SuggestFillDelay")
 	}
-	if _, err := a.SuggestFillGain(bad); err == nil {
+	if _, err := a.SuggestFillGain(bad, project.FillKindFront); err == nil {
 		t.Error("expected error for unknown preset in SuggestFillGain")
 	}
 
@@ -87,5 +88,53 @@ func TestAppFillMethodsAndSuggestArrayMainsOnly(t *testing.T) {
 		t.Errorf("SuggestArray changed with fills: base=(tilt=%v splay=%v curve=%v before=%v after=%v) fill=(tilt=%v splay=%v curve=%v before=%v after=%v)",
 			sBase.TiltDeg, sBase.SplayDeg, sBase.Curve, sBase.Before.SpreadDb, sBase.After.SpreadDb,
 			sFill.TiltDeg, sFill.SplayDeg, sFill.Curve, sFill.Before.SpreadDb, sFill.After.SpreadDb)
+	}
+}
+
+func TestAppSideArrays(t *testing.T) {
+	a := newAppAt(t.TempDir(), t.TempDir())
+	p := a.NewProject()
+	p.Sources = nil
+	count := func(q project.Project, kind string) int { return len(project.FillsOfKind(q.Venue.Fills, kind)) }
+
+	pSide, err := a.AddDefaultSideArrays(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Venue.Fills) != 0 || count(pSide, project.FillKindSide) != 2 {
+		t.Fatalf("side arrays: input %d, output %d", len(p.Venue.Fills), count(pSide, project.FillKindSide))
+	}
+	// 種類の違う補助は残し、同じ種類は置き換える
+	both, err := a.AddDefaultFrontFills(pSide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nf := count(both, project.FillKindFront)
+	again, err := a.AddDefaultSideArrays(both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nf == 0 || count(both, project.FillKindSide) != 2 || count(again, project.FillKindFront) != nf || count(again, project.FillKindSide) != 2 {
+		t.Fatalf("kinds not kept: both=%d/%d again=%d/%d", nf, count(both, project.FillKindSide),
+			count(again, project.FillKindFront), count(again, project.FillKindSide))
+	}
+	// 追加直後の値は、種類ごとの提案と一致する
+	for i, f := range again.Venue.Fills {
+		d, err := a.SuggestFillDelay(again, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := a.SuggestFillGain(again, f.Kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(d.DelayMs-f.DelayMs) > 1e-6 || math.Abs(g.GainDb-f.GainDb) > 1e-6 {
+			t.Errorf("%s: delay %v gain %v, suggested %v / %v", f.ID, f.DelayMs, f.GainDb, d.DelayMs, g.GainDb)
+		}
+	}
+	bad := p.Clone()
+	bad.Venue.Preset = "unknown-venue"
+	if _, err := a.AddDefaultSideArrays(bad); err == nil {
+		t.Error("expected error for unknown preset")
 	}
 }

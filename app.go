@@ -414,7 +414,7 @@ func (a *App) AlignSubArray(p project.Project) (SubAlignResult, error) {
 }
 
 // AddDefaultFrontFills は現在の会場・メインPA設定に対する既定のフロントフィルを加えたプロジェクトを返す。
-// 元のプロジェクトは変更しない。音源・ffmpegは不要。
+// 既にあるフロントフィルは置き換え、サイドアレイは残す。元のプロジェクトは変更しない。音源・ffmpegは不要。
 func (a *App) AddDefaultFrontFills(p project.Project) (project.Project, error) {
 	out := p.Clone()
 	out.Normalize()
@@ -422,13 +422,28 @@ func (a *App) AddDefaultFrontFills(p project.Project) (project.Project, error) {
 	if !ok {
 		return project.Project{}, fmt.Errorf("venue: unknown preset %q", out.Venue.Preset)
 	}
-	out.Venue.Fills = render.DefaultFrontFills(out, pr)
+	out.Venue.Fills = append(render.DefaultFrontFills(out, pr), project.FillsOfKind(out.Venue.Fills, project.FillKindSide)...)
+	out.Normalize() // ID の重複を解消する
+	return out, nil
+}
+
+// AddDefaultSideArrays は現在の会場・メインPA設定に対する既定のサイドアレイ(左右1台ずつ)を加えたプロジェクトを返す。
+// 既にあるサイドアレイは置き換え、フロントフィルは残す。元のプロジェクトは変更しない。音源・ffmpegは不要。
+func (a *App) AddDefaultSideArrays(p project.Project) (project.Project, error) {
+	out := p.Clone()
+	out.Normalize()
+	pr, ok := venue.Get(out.Venue.Preset)
+	if !ok {
+		return project.Project{}, fmt.Errorf("venue: unknown preset %q", out.Venue.Preset)
+	}
+	out.Venue.Fills = append(project.FillsOfKind(out.Venue.Fills, project.FillKindFront), render.DefaultSideArrays(out, pr)...)
+	out.Normalize() // ID の重複を解消する
 	return out, nil
 }
 
 // SuggestFillDelay は指定したフィル(fillIndex)の遅延提案を返す。
-// 代表席(そのフィルの x、奥行きは 5 m と客席奥行きの 15% の小さいほう、耳の高さ 1.2 m)で
-// 最も早いメインより既定の時間差(5 ms)だけ遅れて届く delayMs を計算する。音源・ffmpegは不要。
+// 代表席と時間差は種類ごとに決まる(venue.FillDelayRef)。フロントフィルは前方の席でメインより 5 ms 遅らせ、
+// サイドアレイはメインとの境目の席で同時に届かせる。音源・ffmpegは不要。
 func (a *App) SuggestFillDelay(p project.Project, fillIndex int) (venue.FillDelaySuggestion, error) {
 	out := p.Clone()
 	out.Normalize()
@@ -439,20 +454,24 @@ func (a *App) SuggestFillDelay(p project.Project, fillIndex int) (venue.FillDela
 	if fillIndex < 0 || fillIndex >= len(out.Venue.Fills) {
 		return venue.FillDelaySuggestion{}, fmt.Errorf("venue: fill index %d out of range (%d)", fillIndex, len(out.Venue.Fills))
 	}
-	pt := venue.DefaultFrontFillRefPoint(pr, out.Venue.Fills[fillIndex])
-	return venue.SuggestFillDelay(out, pr, fillIndex, pt, venue.DefaultFrontFillOffsetMs)
+	pt, offsetMs := venue.FillDelayRef(pr, out.Venue.Speakers, out.Venue.Fills[fillIndex])
+	return venue.SuggestFillDelay(out, pr, fillIndex, pt, offsetMs)
 }
 
-// SuggestFillGain は全フィル共通の音量提案(gainDb と代表席でのフィル−メイン差)を返す。
+// SuggestFillGain は種類 kind("front" / "side")の補助全台に共通の音量提案(gainDb と代表席でのフィル−メイン差)を返す。
 // 目標は「代表席でのメイン −3 dB」と「客席中央でのメイン全台 −3 dB」の大きいほう。音源・ffmpegは不要。
-func (a *App) SuggestFillGain(p project.Project) (render.FillGainSuggestion, error) {
+func (a *App) SuggestFillGain(p project.Project, kind string) (render.FillGainSuggestion, error) {
 	out := p.Clone()
 	out.Normalize()
 	pr, ok := venue.Get(out.Venue.Preset)
 	if !ok {
 		return render.FillGainSuggestion{}, fmt.Errorf("venue: unknown preset %q", out.Venue.Preset)
 	}
-	return render.SuggestFillGain(out, pr, render.DefaultFrontFillTargetRelDb)
+	targetRelDb := render.DefaultFrontFillTargetRelDb
+	if kind == project.FillKindSide {
+		targetRelDb = render.DefaultSideArrayTargetRelDb
+	}
+	return render.SuggestFillGainFor(out, pr, kind, targetRelDb)
 }
 
 func (a *App) ListSoundPresets() ([]project.SoundPresetInfo, error) {

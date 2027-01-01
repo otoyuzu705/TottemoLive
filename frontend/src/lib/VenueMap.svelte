@@ -89,13 +89,14 @@
     type MainSignal,
     type MainTargetSelection,
   } from './mainHeatmap'
-  import { MUTE_SOLO_BANNER_TEXT, isFillAudible, isSystemMuteOrSoloActive } from './fills'
+  import { MUTE_SOLO_BANNER_TEXT, fillKindLabel, fillKindOf, fillsOfKind, isFillAudible, isSystemMuteOrSoloActive } from './fills'
   import {
     FILL_DOT_R_UNITS,
     FILL_SHAPE_H_UNITS,
     FILL_SHAPE_W_UNITS,
     computeFillHandleLayouts,
     groupSideFills,
+    sideFillDisplayY,
     stepFillSideZ,
     stepFillTop,
   } from './fillHandles'
@@ -493,7 +494,7 @@
     })
   })
 
-  // フロントフィル追加時: 既に比較元が決まっていればそのまま、なければ追加前を比較元にする
+  // 補助スピーカー追加時: 既に比較元が決まっていればそのまま、なければ追加前を比較元にする
   $effect(() => {
     void app.pendingFillBaseline
     untrack(() => {
@@ -674,6 +675,8 @@
         ? (displayProj?.venue.speakers.length ?? 0)
         : mainTarget.kind === 'fill'
           ? (displayProj?.venue.fills?.length ?? 0)
+          : mainTarget.kind === 'fillKind'
+          ? fillsOfKind(displayProj?.venue.fills, mainTarget.fillKind).length
           : (displayProj?.venue.speakers.length ?? 0) + (displayProj?.venue.fills?.length ?? 0)
     return mainInterferenceNote(mainMetric, mainSignal, mainReqFields.speakerIndex, totalCount)
   })
@@ -1529,7 +1532,7 @@
           </g>
         {/each}
 
-        <!-- 補助スピーカー(フロントフィル): 重なり時の引き出し線と実位置の点 -->
+        <!-- 補助スピーカー: 重なり時の引き出し線と実位置の点 -->
         {#each app.proj.venue.fills ?? [] as f, i (f.id)}
           {@const layout = displayFill(i)}
           {#if layout?.crowded}
@@ -1554,7 +1557,7 @@
           {/if}
         {/each}
 
-        <!-- 補助スピーカー(フロントフィル): 紫の台形でPA・サブと区別 -->
+        <!-- 補助スピーカー: 紫の台形でPA・サブと区別 -->
         {#each app.proj.venue.fills ?? [] as f, i (f.id)}
           {@const layout = displayFill(i)}
           {@const crowded = layout?.crowded ?? false}
@@ -1570,20 +1573,20 @@
             class:active={drag?.kind === 'fill' && drag.index === i}
             role="slider"
             tabindex="0"
-            aria-label={`補助スピーカー ${f.id}`}
+            aria-label={`${fillKindLabel(f)} ${f.id}`}
             aria-valuetext={where(f.x, f.y, f.z)}
             aria-valuenow={f.x}
             onpointerdown={(e) => start(e, { kind: 'fill', index: i })}
             onkeydown={(e) => key(e, { kind: 'fill', index: i })}
             onpointerenter={() =>
-              (tip = `補助 ${f.id}: ${where(f.x, f.y, f.z)} (${f.gainDb >= 0 ? '+' : ''}${f.gainDb.toFixed(1)} dB / ${f.delayMs.toFixed(1)} ms${f.muted ? ' / ミュート' : ''})`)}
+              (tip = `${fillKindLabel(f)} ${f.id}: ${where(f.x, f.y, f.z)} (${f.gainDb >= 0 ? '+' : ''}${f.gainDb.toFixed(1)} dB / ${f.delayMs.toFixed(1)} ms${f.muted ? ' / ミュート' : ''})`)}
             onpointerleave={() => (tip = '')}
           >
             <polygon
               points={`${hx - hw * 0.72},${hy - hh} ${hx + hw * 0.72},${hy - hh} ${hx + hw},${hy + hh} ${hx - hw},${hy + hh}`}
             />
             <text x={hx} y={hy + hh * 0.08} class="spk-label" font-size={unit * (crowded ? 0.85 : 0.9)}>
-              {crowded ? i + 1 : f.id}
+              {crowded && fillKindOf(f) === 'front' ? i + 1 : f.id}
             </text>
           </g>
         {/each}
@@ -1765,16 +1768,17 @@
               </g>
             {/each}
 
-            <!-- 補助スピーカー(フロントフィル) 側面図つまみ -->
+            <!-- 補助スピーカー 側面図つまみ(メインPAと重なるときはステージ側へずらして描く) -->
             {#each sideFillGroups as g (g.key)}
               {@const allOff = g.fills.every((f) => !isFillAudible(app.proj!.venue, f))}
               {@const dr = sideUnit * 0.95}
+              {@const gy = sideFillDisplayY(g.y, g.z, app.proj.venue.speakers, sideUnit)}
               <g
                 class="fill-spk"
                 class:off={allOff}
                 role="slider"
                 tabindex="0"
-                aria-label={`補助スピーカー ${g.names} の高さ`}
+                aria-label={`${fillKindLabel(g.fills[0])} ${g.names} の高さ`}
                 aria-valuenow={g.z}
                 aria-valuemin="0"
                 aria-valuemax={sideCeil}
@@ -1783,15 +1787,18 @@
                 onkeydown={(e) => key(e, { kind: 'sideFill', indices: g.indices })}
                 onpointerenter={() =>
                   (tip = g.fills.length === 1
-                    ? `補助 ${g.fills[0].id} 高さ ${g.z.toFixed(1)} m`
-                    : `補助 ${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`)}
+                    ? `${fillKindLabel(g.fills[0])} ${g.fills[0].id} 高さ ${g.z.toFixed(1)} m`
+                    : `${fillKindLabel(g.fills[0])} ${g.names} 高さ ${g.z.toFixed(1)} m(重なっているため一緒に移動)`)}
                 onpointerleave={() => (tip = '')}
               >
+                {#if gy !== g.y}
+                  <line x1={gy} y1={-g.z} x2={g.y} y2={-g.z} class="fill-leader" stroke-width={sideUnit * 0.14} />
+                {/if}
                 <polygon
-                  points={`${g.y},${-g.z - dr} ${g.y + dr},${-g.z} ${g.y},${-g.z + dr} ${g.y - dr},${-g.z}`}
+                  points={`${gy},${-g.z - dr} ${gy + dr},${-g.z} ${gy},${-g.z + dr} ${gy - dr},${-g.z}`}
                   class="side-fill"
                 />
-                <text x={g.y} y={-g.z + dr + sideUnit * 1.4} class="side-fill-label" font-size={sideUnit * 1.2}>
+                <text x={gy} y={-g.z + dr + sideUnit * 1.4} class="side-fill-label" font-size={sideUnit * 1.2}>
                   {g.label}
                 </text>
               </g>

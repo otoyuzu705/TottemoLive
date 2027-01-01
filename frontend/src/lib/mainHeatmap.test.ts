@@ -557,3 +557,40 @@ test('main heatmap request key includes only relevant fills and mute/solo fields
     buildMainSeatRequestKey(p, reqAll, 80, 70),
   )
 })
+
+test('front/side targets appear only when both kinds exist, and resolve to Go targets', () => {
+  const spk = [{ id: 'L' }, { id: 'R' }]
+  const ff = { id: 'FF1', kind: 'front' }
+  const sl = { id: 'SL', kind: 'side' }
+  const values = (fills: { id: string; kind: string }[]) => buildMainTargetOptions(spk, fills).map((o) => o.value)
+  assert.deepEqual(values([ff, sl]).slice(0, 5), ['all', 'main', 'fill', 'front', 'side'])
+  assert.ok(!values([sl]).includes('side'))
+
+  const sel = parseMainTargetValue('side')
+  assert.equal(formatMainTargetValue(sel), 'side')
+  assert.deepEqual(resolveMainTargetRequestFields(sel, spk, [ff, sl]), { target: 'side', speakerIndex: -1 })
+  assert.deepEqual(sanitizeMainTarget(sel, spk, [ff, sl]), sel)
+  assert.deepEqual(sanitizeMainTarget(sel, spk, [sl]), { kind: 'fill' })
+  assert.deepEqual(sanitizeMainTarget(sel, spk, [ff]), { kind: 'all' })
+  assert.deepEqual(sanitizeMainTarget(sel, spk, []), { kind: 'all' })
+  assert.notEqual(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff] }), '')
+  assert.equal(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff, sl] }), '')
+  assert.notEqual(getMainDiffDisabledReason(sel, { speakers: spk, fills: [ff, sl], solo: 'fill' }), '')
+})
+
+test('front/side request keys track only the fills of that kind', () => {
+  const ff = { id: 'FF1', kind: 'front', x: 0, y: 0, z: 1.4, gainDb: -3 }
+  const sl = { id: 'SL', kind: 'side', x: -15, y: 0, z: 8, gainDb: 3 }
+  const p = baseProject()
+  const key = (target: string, fills: (typeof ff)[]) =>
+    buildMainRequestKey(
+      { ...p, venue: { ...p.venue, fills } },
+      { hz: 1000, cols: 45, rows: 39, speakerIndex: -1, signal: 'uncorrelated', target },
+      80,
+      70,
+    )
+  assert.notEqual(key('side', [ff, { ...sl, gainDb: 5 }]), key('side', [ff, sl]))
+  assert.equal(key('side', [{ ...ff, gainDb: 5 }, sl]), key('side', [ff, sl]))
+  assert.notEqual(key('front', [{ ...ff, gainDb: 5 }, sl]), key('front', [ff, sl]))
+  assert.equal(key('front', [ff, { ...sl, gainDb: 5 }]), key('front', [ff, sl]))
+})
