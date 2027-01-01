@@ -41,7 +41,7 @@ type FillGainSuggestion struct {
 const DefaultSideArrayTargetRelDb = -3.0
 
 // DefaultDelayTargetRelDb は DefaultDelaySpeakers・音量提案で使うディレイスピーカーの目標レベル差(dB、基準メイン比)。
-// 後方が客席中央より大きくならず、音がステージから来る感覚を保てるように、ほかの補助より控えめにする。
+// 後方が大きくなりすぎず、音がステージから来る感覚を保てるように、ほかの補助より控えめにする。
 const DefaultDelayTargetRelDb = -6.0
 
 // fillGainRefPointsFor は種類ごとの音量提案の代表席を返す。
