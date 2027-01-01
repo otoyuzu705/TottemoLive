@@ -30,7 +30,7 @@ func TestParamsLineArrayDetailedLastOption(t *testing.T) {
 			t.Fatalf("options[%d]=%q, want %q (all=%v)", i, spec.Options[i], want[i], spec.Options)
 		}
 	}
-	if spec.Default != 0 || spec.DefaultValue() != spatial.DirectivityOmni {
+	if spec.Default != 3 || spec.DefaultValue() != spatial.DirectivityLineArrayDetailed {
 		t.Fatalf("default changed: idx=%v val=%v", spec.Default, spec.DefaultValue())
 	}
 }

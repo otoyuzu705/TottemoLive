@@ -20,6 +20,9 @@ type SoundPreset struct {
 	Spatial Spatial `json:"spatial"`
 	Reverb  Reverb  `json:"reverb"`
 	Output  Output  `json:"output"`
+
+	// KeepPA は、PAの種類と開き方(PASetup)を持たないプリセット。適用しても今のプロジェクトの値を残す。
+	KeepPA bool `json:"-"`
 }
 
 // ExtractSoundPreset はプロジェクトから音作りプリセットの部分を取り出す。
@@ -31,13 +34,18 @@ func ExtractSoundPreset(p Project) SoundPreset {
 
 // ApplySoundPreset はプリセットの値を反映したプロジェクトを返す(範囲に丸める)。
 // 天井高・壁の材質・観客密度と、サブのモデル・時間合わせは会場・配置の属性として、常に今のプロジェクトの値を残す。
+// 出荷時のプリセットのようにPAの種類を持たないもの(KeepPA)では、PAの種類と開き方も残す。
 func (p Project) ApplySoundPreset(sp SoundPreset) Project {
 	p = p.Clone()
 	ceil, mat, density := p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity
 	subModel, subAlign := p.Sub.Model, p.Sub.Alignment
+	pa := p.Spatial.PASetup()
 	p.PA, p.Sub, p.Spatial, p.Reverb, p.Output = sp.PA, sp.Sub, sp.Spatial, sp.Reverb, sp.Output
 	p.Reverb.CeilingHeightM, p.Reverb.WallMaterial, p.Reverb.AudienceDensity = ceil, mat, density
 	p.Sub.Model, p.Sub.Alignment = subModel, subAlign
+	if sp.KeepPA {
+		p.Spatial.SetPASetup(pa)
+	}
 	p.Normalize()
 	return p
 }
@@ -123,8 +131,10 @@ func (s *PresetStore) Load(name string) (SoundPreset, error) {
 	base := ExtractSoundPreset(New())
 	// 旧ユーザープリセット(Phase 1/2 の項目を一切持たない)は、omni・早期反射 0 として旧音響に近づける。
 	// 同梱プリセットは新規既定値をそのまま使う。
+	if fromUser {
+		base.Spatial.SetPASetup(OmniPASetup())
+	}
 	if fromUser && raw.isLegacyWithoutPhase12() {
-		base.Spatial.PaDirectivity = "omni"
 		base.Reverb.EarlyMix = 0
 	}
 	if fromUser && raw.isWithoutPaCoupling() {
@@ -136,7 +146,9 @@ func (s *PresetStore) Load(name string) (SoundPreset, error) {
 	p := New()
 	p.PA, p.Sub, p.Spatial, p.Reverb, p.Output = base.PA, base.Sub, base.Spatial, base.Reverb, base.Output
 	p.Normalize()
-	return ExtractSoundPreset(p), nil
+	out := ExtractSoundPreset(p)
+	out.KeepPA = !fromUser && (raw.Spatial == nil || len(raw.Spatial.PaDirectivity) == 0)
+	return out, nil
 }
 
 // Save はユーザープリセットとして保存する。出荷時と同名は保存できない。

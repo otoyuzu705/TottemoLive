@@ -138,10 +138,10 @@ type ParamSpec struct {
 | | `spatial.airCompensation` | 空気吸収の補正(FOH基準)(1で基準点=客席中央・奥行きの半分での損失をPAのEQで補う) | 0〜1 | 1 | 直接音・会場残響 |
 | | `spatial.airCompensationMaxDb` | 空気吸収の補正の上限(詳細) | 0〜18 dB | 12 | 直接音・会場残響 |
 | | `spatial.directLevelDb` | 直接音レベル | -12〜+6 dB | +1.5 | ミックス |
-| | `spatial.paDirectivity` | PA指向性 | omni / horn / line-array / line-array-detailed | omni | 直接音・初期反射・会場残響 |
+| | `spatial.paDirectivity` | PA指向性 | omni / horn / line-array / line-array-detailed | 会場ごと(アリーナ line-array-detailed。他は omni) | 直接音・初期反射・会場残響 |
 | | `spatial.paHorizDeg` / `paVertDeg` | 水平・垂直の開き | 40〜160° / 20〜120° | 90° / 60° | 直接音・初期反射 |
-| | `spatial.arrayElements` / `arrayLengthM` / `arraySplayDeg` | 素子数・全長・全開き角 | 1〜16 / 0.5〜8 m / 0〜60° | 8 / 2.4 m / 4° | 直接音・初期反射 |
-| | `spatial.arrayCurve` | 下段への集中(詳細ラインアレイのみ。1で均等な円弧、大きいほど下段だけを強く曲げる) | 1〜4 | 1 | 直接音・初期反射 |
+| | `spatial.arrayElements` / `arrayLengthM` / `arraySplayDeg` | 素子数・全長・全開き角 | 1〜16 / 0.5〜8 m / 0〜60° | 8 / 2.4 m / 会場ごと(アリーナ 38°。他は 4°) | 直接音・初期反射 |
+| | `spatial.arrayCurve` | 下段への集中(詳細ラインアレイのみ。1で均等な円弧、大きいほど下段だけを強く曲げる) | 1〜4 | 会場ごと(アリーナ 1.5。他は 1) | 直接音・初期反射 |
 | 初期反射 | `reverb.earlyMix` | 反射の音量倍率 | 0〜1.5 | 0.25(アリーナ。他の会場はプリセットの値) | ミックス |
 | | `reverb.earlyOrder` | 反射次数の上限 | 1〜2 | 2 | 初期反射 |
 | 会場 | `reverb.ceilingHeightM` | 天井高 | 0〜80 m | 25 m | 初期反射・臨界距離 |
@@ -169,8 +169,8 @@ type ParamSpec struct {
 
 ### 会場プリセットと音作りプリセット
 
-- 会場プリセット: 会場IR、部屋の寸法(横幅・奥行き・容積)、PAの指向係数Q、スピーカーの既定位置、残響パラメーターの既定値を持つ。会場を切り替えると`venue.speakers`・`venue.subs`と`reverb.*`をプリセットの値で上書きし、リスナー位置を部屋の範囲内に収める
-- 音作りプリセットは選択中の会場の天井高・材質・観客密度を保持する。新項目がない旧ユーザープリセットは無指向・初期反射なしで適用し、出荷時のプリセットは新規作成時の既定を使う。
+- 会場プリセット: 会場IR、部屋の寸法(横幅・奥行き・容積)、PAの指向係数Q、スピーカーの既定位置、メインPAの種類と開き方(`spatial.pa*`・`spatial.array*`)、残響パラメーターの既定値を持つ。会場を切り替えると`venue.speakers`・`venue.subs`・`reverb.*`とメインPAの種類と開き方をプリセットの値で上書きし(開き方はスピーカーの傾きと組で決まるため)、リスナー位置を部屋の範囲内に収める
+- 音作りプリセットは選択中の会場の天井高・材質・観客密度を保持する。新項目がない旧ユーザープリセットは無指向・初期反射なしで適用し、出荷時のプリセットは新規作成時の既定を使う。ただしメインPAの種類と開き方は、出荷時のプリセットがファイルに持たないので、適用先の値を残す。ユーザープリセットは保存した値を適用する。
 - 音作りプリセットの保存先は`os.UserConfigDir()`以下の`TottemoLive/presets/*.json`。出荷時のプリセットは`assets/presets/`に同梱し、読み取り専用として一覧の先頭に混ぜる。出荷時と同名のユーザープリセットは作れない。読み込み時は欠けた項目を既定値で補い、範囲に丸める
 
 ### 聴きながら調整するためのプレビュー
@@ -326,8 +326,8 @@ TottemoLive/
   "venue": {
     "preset": "arena",
     "speakers": [
-      { "id": "L", "x": -12, "y": 0, "z": 8, "aimYawDeg": -5, "aimTiltDeg": -10 },
-      { "id": "R", "x": 12, "y": 0, "z": 8, "aimYawDeg": 5, "aimTiltDeg": -10 }
+      { "id": "L", "x": -12, "y": 0, "z": 8, "aimYawDeg": -5, "aimTiltDeg": -27 },
+      { "id": "R", "x": 12, "y": 0, "z": 8, "aimYawDeg": 5, "aimTiltDeg": -27 }
     ],
     "subs": [
       { "id": "SubL", "x": -7, "y": 1, "z": 0.3, "subDelayMs": 0, "subPolarity": "normal", "subGainDb": 0 },
@@ -355,8 +355,8 @@ TottemoLive/
   },
   "sub": { "enabled": "on", "levelDb": 0, "crossoverHz": 90, "model": "classic", "alignment": "foh", "reflectionMix": 0.35, "modeMix": 0.2 },
   "spatial": {
-    "paDirectivity": "omni", "paHorizDeg": 90, "paVertDeg": 60,
-    "arrayElements": 8, "arrayLengthM": 2.4, "arraySplayDeg": 4, "arrayCurve": 1,
+    "paDirectivity": "line-array-detailed", "paHorizDeg": 90, "paVertDeg": 60,
+    "arrayElements": 8, "arrayLengthM": 2.4, "arraySplayDeg": 38, "arrayCurve": 1.5,
     "hrirSet": "brown-duda",
     "headShadow": 1.0,
     "distanceRolloff": 0.55,
@@ -379,7 +379,7 @@ TottemoLive/
 
 音作りプリセットのファイルは、このうち`pa` `sub` `spatial` `reverb` `output`だけを同じ形で持つ。
 
-従来の `spatial` または `reverb` があり、今回追加した両グループの項目を一つも持たないプロジェクトでは、指向性を無指向、初期反射量・観客密度・天井高を0とする。天井高0では従来の会場容積を使う。スピーカーの向きが省略された場合は各角度を0°として読み込む。
+従来の `spatial` または `reverb` があり、今回追加した両グループの項目を一つも持たないプロジェクトでは、指向性を無指向、初期反射量・観客密度・天井高を0とする。天井高0では従来の会場容積を使う。スピーカーの向きが省略された場合は各角度を0°として読み込む。メインPAの種類と開き方の項目が欠けている場合は、既定をラインアレイに変える前の値(無指向、開き角4°、集中1)で補う。
 
 新しい版で保存したファイルを旧版で開くと、選択肢に無い `hrirSet`(`brown-duda`)は黙って `synthetic` に戻り、新しい項目(`spatial.headShadow` など)は無視されて失われる。
 

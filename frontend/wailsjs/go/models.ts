@@ -270,6 +270,30 @@ export namespace project {
 	        this.drive = source["drive"];
 	    }
 	}
+	export class PASetup {
+	    paDirectivity: string;
+	    paHorizDeg: number;
+	    paVertDeg: number;
+	    arrayElements: number;
+	    arrayLengthM: number;
+	    arraySplayDeg: number;
+	    arrayCurve: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new PASetup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.paDirectivity = source["paDirectivity"];
+	        this.paHorizDeg = source["paHorizDeg"];
+	        this.paVertDeg = source["paVertDeg"];
+	        this.arrayElements = source["arrayElements"];
+	        this.arrayLengthM = source["arrayLengthM"];
+	        this.arraySplayDeg = source["arraySplayDeg"];
+	        this.arrayCurve = source["arrayCurve"];
+	    }
+	}
 	export class Reverb {
 	    mix: number;
 	    preDelayMs: number;
@@ -798,6 +822,7 @@ export namespace venue {
 	    audienceDensity: number;
 	    speakers: project.Speaker[];
 	    subs: project.Speaker[];
+	    pa: project.PASetup;
 	    reverb: project.Reverb;
 	    rt60Sec: number;
 	    volumeM3: number;
@@ -818,6 +843,7 @@ export namespace venue {
 	        this.audienceDensity = source["audienceDensity"];
 	        this.speakers = this.convertValues(source["speakers"], project.Speaker);
 	        this.subs = this.convertValues(source["subs"], project.Speaker);
+	        this.pa = this.convertValues(source["pa"], project.PASetup);
 	        this.reverb = this.convertValues(source["reverb"], project.Reverb);
 	        this.rt60Sec = source["rt60Sec"];
 	        this.volumeM3 = source["volumeM3"];

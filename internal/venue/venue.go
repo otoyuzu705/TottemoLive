@@ -29,6 +29,7 @@ type Preset struct {
 	AudienceDensity float64           `json:"audienceDensity"`
 	Speakers        []project.Speaker `json:"speakers"`
 	Subs            []project.Speaker `json:"subs"`
+	PA              project.PASetup   `json:"pa"`      // メインPAの種類と開き方の既定値
 	Reverb          project.Reverb    `json:"reverb"`  // 残響パラメーターの既定値
 	RT60Sec         float64           `json:"rt60Sec"` // 会場IRの残響時間(decayScale=1)
 	// VolumeM3 は会場の容積(m³)、Q はPAの指向係数(無指向で1。ホーンやラインアレイで約10)。
@@ -42,6 +43,7 @@ var presets = []Preset{
 		WallMaterial: "concrete", AudienceDensity: 0.7,
 		Speakers: aimedSpeakers(2, 2, 5, -5),
 		Subs:     subs(1.2),
+		PA:       project.OmniPASetup(),
 		Reverb:   reverbWithRoom(5, 9000, 1.2, 3, 0.8, 0.5, 3.5, "concrete", 0.7),
 		RT60Sec:  0.35,
 		VolumeM3: 280, Q: 10},
@@ -49,6 +51,7 @@ var presets = []Preset{
 		WallMaterial: "curtain", AudienceDensity: 0.8,
 		Speakers: aimedSpeakers(3, 2.5, 5, -5),
 		Subs:     subs(2),
+		PA:       project.OmniPASetup(),
 		Reverb:   reverbWithRoom(8, 7000, 1.3, 3, 0.75, 0.5, 5.0, "curtain", 0.8),
 		RT60Sec:  0.5,
 		VolumeM3: 840, Q: 10},
@@ -56,13 +59,15 @@ var presets = []Preset{
 		WallMaterial: "wood", AudienceDensity: 0.7,
 		Speakers: aimedSpeakers(7, 6, 5, -8),
 		Subs:     subs(4),
+		PA:       project.OmniPASetup(),
 		Reverb:   reverbWithRoom(25, 6500, 1.3, 3, 0.65, 0.5, 12.0, "wood", 0.7),
 		RT60Sec:  1.8,
 		VolumeM3: 14400, Q: 10},
 	{ID: "arena", Name: "アリーナ", WidthM: 80, DepthM: 70, HeightM: 25.0,
 		WallMaterial: "concrete", AudienceDensity: 0.8,
-		Speakers: aimedSpeakers(12, 8, 5, -10),
+		Speakers: aimedSpeakers(12, 8, 5, -27),
 		Subs:     subs(7),
+		PA:       arenaPA(),
 		Reverb:   arenaReverb(),
 		RT60Sec:  2.8,
 		VolumeM3: 140000, Q: 10},
@@ -70,6 +75,7 @@ var presets = []Preset{
 		WallMaterial: "outdoor", AudienceDensity: 0.6,
 		Speakers: aimedSpeakers(10, 6, 5, -5),
 		Subs:     subs(6),
+		PA:       project.OmniPASetup(),
 		Reverb:   reverbWithRoom(90, 7000, 1.0, 0, 0.8, 0.3, 0, "outdoor", 0.6),
 		RT60Sec:  0.7,
 		VolumeM3: 1000000, Q: 10},
@@ -77,6 +83,7 @@ var presets = []Preset{
 		WallMaterial: "membrane", AudienceDensity: 0.8,
 		Speakers: aimedSpeakers(18, 14, 5, -12),
 		Subs:     subs(10),
+		PA:       project.OmniPASetup(),
 		Reverb:   reverbWithRoom(70, 5500, 1.4, 3, 0.55, 0.5, 50.0, "membrane", 0.8),
 		RT60Sec:  3.8,
 		VolumeM3: 600000, Q: 10},
@@ -133,6 +140,14 @@ func arenaReverb() project.Reverb {
 	return r
 }
 
+// arenaPA はアリーナのメインPA。標準配置の詳細ラインアレイに角度の提案(render.SuggestArray)を適用した値で、
+// スピーカーの傾き −27° と組になる。新規プロジェクトの既定値(params の表)と一致させる。
+func arenaPA() project.PASetup {
+	a := project.OmniPASetup()
+	a.PaDirectivity, a.ArraySplayDeg, a.ArrayCurve = "line-array-detailed", 38, 1.5
+	return a
+}
+
 func aimedSpeakers(x, z, toeInDeg, tiltDeg float64) []project.Speaker {
 	return []project.Speaker{
 		{ID: "L", X: -x, Y: 0, Z: z, AimYawDeg: -toeInDeg, AimTiltDeg: tiltDeg},
@@ -160,7 +175,7 @@ func Get(id string) (Preset, bool) {
 	return Preset{}, false
 }
 
-// Apply は会場を切り替える。venue.speakers・venue.subs と reverb.* をプリセットの値で上書きし、
+// Apply は会場を切り替える。venue.speakers・venue.subs・reverb.* とPAの種類・開き方(PASetup)をプリセットの値で上書きし、
 // sub.alignment を foh に戻し、会場依存の fills・ミュート・Solo を空・解除に戻し、
 // リスナー位置を部屋の範囲内に収めたプロジェクトを返す。
 func Apply(p project.Project, id string) (project.Project, error) {
@@ -177,6 +192,7 @@ func Apply(p project.Project, id string) (project.Project, error) {
 	p.Venue.SubMuted = false
 	p.Venue.Solo = project.SoloNone
 	p.Reverb = pr.Reverb
+	p.Spatial.SetPASetup(pr.PA)
 	p.Sub.Alignment = project.SubAlignFOH
 	p.Listener.X = math.Min(math.Max(p.Listener.X, -pr.WidthM/2), pr.WidthM/2)
 	p.Listener.Y = math.Min(math.Max(p.Listener.Y, 0), pr.DepthM)

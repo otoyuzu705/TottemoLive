@@ -45,7 +45,7 @@ M1 エンジンとCLI(済) → M2 Wails骨格と音作りパネル・プレビ�
 - `ParamSpec.Path`(例 `pa.lowCutHz`)はプロジェクトJSONのパスと一致させる。CLIの `--set` も同じPathを使う
 - 値の範囲への丸めはGo側で行う(`LoadProject` とレンダリング開始時)
 - リスナー・スピーカー位置は会場マップで編集し、`ParamSpec` の表には入れない
-- 会場プリセットは `venue.speakers`・`venue.subs` と `reverb.*` を上書きする。音作りプリセットは素材・座席を含まない
+- 会場プリセットは `venue.speakers`・`venue.subs`・`reverb.*` と、メインPAの種類・開き方(`project.PASetup`)を上書きする。音作りプリセットは素材・座席を含まない
 - パラメーター一覧と範囲・既定値は設計書の「音作りパラメーター」節が正。範囲と既定値はM2で聴きながら見直す前提の仮の値
 
 ## アーキテクチャ上の決まり

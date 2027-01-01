@@ -230,8 +230,8 @@ func DefaultVenue() Venue {
 	return Venue{
 		Preset: "arena",
 		Speakers: []Speaker{
-			{ID: "L", X: -12, Y: 0, Z: 8, AimYawDeg: -5, AimTiltDeg: -10},
-			{ID: "R", X: 12, Y: 0, Z: 8, AimYawDeg: 5, AimTiltDeg: -10},
+			{ID: "L", X: -12, Y: 0, Z: 8, AimYawDeg: -5, AimTiltDeg: -27},
+			{ID: "R", X: 12, Y: 0, Z: 8, AimYawDeg: 5, AimTiltDeg: -27},
 		},
 		Subs: []Speaker{
 			{ID: "SubL", X: -7, Y: 1, Z: 0.3},
@@ -459,6 +459,10 @@ func Parse(data []byte) (Project, error) {
 		p.Reverb.EarlyMix = 0
 		p.Reverb.CeilingHeightM = 0
 		p.Reverb.AudienceDensity = 0
+	}
+	if raw.Venue != nil || raw.Spatial != nil || raw.Reverb != nil {
+		// 既定のPAをラインアレイに変える前に保存したデータで、欠けた項目に新しい既定値が入らないようにする。
+		p.Spatial.SetPASetup(OmniPASetup())
 	}
 	if raw.isWithoutPaCoupling() {
 		p.Reverb.PaCoupling = 0

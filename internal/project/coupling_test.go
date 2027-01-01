@@ -20,3 +20,27 @@ func TestPaCouplingLegacyDefault(t *testing.T) {
 		}
 	}
 }
+
+// 既定のPAをラインアレイに変える前のデータは、欠けた項目を無指向の頃の値で補う。
+func TestLegacyPASetup(t *testing.T) {
+	for _, src := range []string{
+		`{"venue":{"preset":"arena"}}`,
+		`{"reverb":{"earlyMix":0.5}}`,
+		`{"spatial":{"airAbsorption":1}}`,
+	} {
+		p, err := Parse([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Spatial.PASetup(); got != OmniPASetup() {
+			t.Errorf("%s: %+v", src, got)
+		}
+	}
+	p, err := Parse([]byte(`{"spatial":{"paDirectivity":"line-array-detailed"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Spatial.ArraySplayDeg != 4 || p.Spatial.ArrayCurve != 1 {
+		t.Errorf("missing array angles should keep the old defaults: %+v", p.Spatial)
+	}
+}

@@ -16,9 +16,7 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	base := project.New()
-	if base.Spatial.PaDirectivity != spatial.DirectivityOmni {
-		t.Fatalf("default paDirectivity = %q, want %q", base.Spatial.PaDirectivity, spatial.DirectivityOmni)
-	}
+	base.Spatial.SetPASetup(project.OmniPASetup())
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
 	base.Venue = project.DefaultVenue()
 	base.Venue.Preset = "livehouse"
@@ -27,7 +25,7 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	base.Venue.Subs = live.Subs
 	base.Reverb = live.Reverb
 
-	// 既定(omni)から指向性有効への切り替えで direct / early / reverb が再計算される
+	// 無指向から指向性有効への切り替えで direct / early / reverb が再計算される
 	runInvalidationCases(t, base, []invalidationCase{
 		{"spatial.paDirectivity omni->horn", func(p *project.Project) { p.Spatial.PaDirectivity = spatial.DirectivityHorn }, []string{"direct", "early", "reverb"}},
 	})
