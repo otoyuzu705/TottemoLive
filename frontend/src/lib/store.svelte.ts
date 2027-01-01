@@ -77,7 +77,8 @@ class AppState {
   private suggestSeq = 0
   private appliedBaselineSeq = 0
   private fillBaselineSeq = 0
-  private addFillSeq = 0
+  /** 種類ごとに数える(続けて両方を追加しても、先の結果を捨てない) */
+  private addFillSeq: Record<FillKind, number> = { front: 0, side: 0 }
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -292,10 +293,10 @@ class AppState {
     const beforeProj = $state.snapshot(this.proj) as project.Project
     const beforeLayoutKey = fillLayoutKey(beforeProj)
     const resetSeq = this.layoutResetSeq
-    const mine = ++this.addFillSeq
+    const mine = ++this.addFillSeq[kind]
     try {
       const next = await (kind === 'side' ? Go.AddDefaultSideArrays(beforeProj) : Go.AddDefaultFrontFills(beforeProj))
-      if (mine !== this.addFillSeq || !this.proj || this.layoutResetSeq !== resetSeq) return
+      if (mine !== this.addFillSeq[kind] || !this.proj || this.layoutResetSeq !== resetSeq) return
       if (fillLayoutKey(this.proj) !== beforeLayoutKey) return
       // 既存の比較元がなければ追加前を比較元にする(VenueMap 側で判定)
       this.pendingFillBaseline = {
@@ -307,7 +308,7 @@ class AppState {
       // 待つ間に編集された、もう一方の種類はそのまま残す
       this.proj.venue.fills = replaceFillsOfKind(this.proj.venue.fills, kind, fillsOfKind(next.venue.fills, kind))
     } catch (e) {
-      if (mine === this.addFillSeq) this.fail(e)
+      if (mine === this.addFillSeq[kind]) this.fail(e)
     }
   }
 
