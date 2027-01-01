@@ -151,7 +151,7 @@ func TestPrefetchMissingSource(t *testing.T) {
 	// 実ファイル(存在しない)
 	q := baseProject()
 	q.Sources = []project.Source{{ID: "x", Path: t.TempDir() + "/nonexistent.wav", Role: project.RoleMix}}
-	q.Venue = project.DefaultVenue()
+	q.Venue = classicVenue()
 	q.Venue.Preset = "livehouse"
 	if _, err := (&Engine{}).RenderTo(context.Background(), q, nil, &discardSink{}); err == nil {
 		t.Fatal("expected an error for a missing file")

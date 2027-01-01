@@ -354,6 +354,7 @@ func compareAudio(t *testing.T, name string, got, want [][]float32) (maxDiff flo
 func TestLegacyMatchesRender(t *testing.T) {
 	t.Parallel()
 	base := twoSourceProject(t)
+	base.Reverb.SubCoupling = 0 // サブの放射を残響に反映する前の計算と比べる
 	cases := []struct {
 		name string
 		mod  func(*project.Project)
@@ -361,6 +362,7 @@ func TestLegacyMatchesRender(t *testing.T) {
 		{"livehouse", func(p *project.Project) {}},
 		{"arena sub on", func(p *project.Project) {
 			*p = applyVenueForTest(*p, "arena")
+			p.Reverb.SubCoupling = 0
 		}},
 		{"livehouse sub off autolevel off", func(p *project.Project) {
 			p.Sub.Enabled = "off"
@@ -406,6 +408,11 @@ func applyVenueForTest(p project.Project, id string) project.Project {
 		panic(err)
 	}
 	// legacyRender は Phase1/2(初期反射・観客吸音・PA指向性)を持たないので、baseProject と同様にオフにする
+	// 物理サブモデルも持たないので、カーディオイドの会場は左右1台ずつにする
+	if len(q.Venue.Subs) == 4 {
+		q.Venue.Subs = classicVenue().Subs
+	}
+	q.Sub.SetSubSetup(project.ClassicSubSetup())
 	q.Spatial.SetPASetup(project.OmniPASetup())
 	q.Reverb.EarlyMix = 0
 	q.Reverb.AudienceDensity = 0

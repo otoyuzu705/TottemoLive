@@ -205,6 +205,8 @@ type Reverb struct {
 	// メインPAの指向性・補助スピーカーが放射するエネルギーを、後期残響の量に反映する割合(0で反映しない、1で計算値どおり)。
 	PaCoupling   float64 `json:"paCoupling"`
 	FillCoupling float64 `json:"fillCoupling"`
+	// サブの配置・極性・遅延で変わる放射エネルギーを、低域の後期残響の量に反映する割合(0で反映しない、1で計算値どおり)。
+	SubCoupling float64 `json:"subCoupling"`
 }
 
 type Output struct {
@@ -227,7 +229,7 @@ type Project struct {
 }
 
 // DefaultVenue は既定の会場(アリーナ)の設定。venueパッケージのアリーナプリセットと一致させる(テストで確認)。
-// サブウーファーはステージ前の床の左右に置く。
+// サブウーファーはステージ前端の左右に、カーディオイドの組で置く。
 func DefaultVenue() Venue {
 	return Venue{
 		Preset: "arena",
@@ -235,10 +237,7 @@ func DefaultVenue() Venue {
 			{ID: "L", X: -12, Y: 0, Z: 8, AimYawDeg: -5, AimTiltDeg: -27},
 			{ID: "R", X: 12, Y: 0, Z: 8, AimYawDeg: 5, AimTiltDeg: -27},
 		},
-		Subs: []Speaker{
-			{ID: "SubL", X: -7, Y: 1, Z: 0.3},
-			{ID: "SubR", X: 7, Y: 1, Z: 0.3},
-		},
+		Subs: CardioidSubs(10, 2.89),
 	}
 }
 
@@ -259,6 +258,13 @@ func New() Project {
 
 // Normalize は全パラメーターを範囲に丸め、出力形式を固定値にそろえる。
 func (p *Project) Normalize() {
+	// 不正な値は、新しい既定(各台の遅延を使う manual)ではなく、どの配置でも時間が合う組に丸める。
+	if p.Sub.Model != SubModelClassic && p.Sub.Model != SubModelPhysical {
+		p.Sub.Model = SubModelClassic
+	}
+	if p.Sub.Alignment != SubAlignFOH && p.Sub.Alignment != SubAlignManual {
+		p.Sub.Alignment = SubAlignFOH
+	}
 	_ = params.Clamp(p)
 	normalizeSubSpeakers(p.Venue.Subs)
 	normalizeSubSpeakers(p.Venue.Speakers)
@@ -395,10 +401,12 @@ func (p Project) Clone() Project {
 
 // rawPhase12 は旧JSON(Phase 1/2 の新規項目を持たないJSON)を判定するための読み込み用構造体。
 type rawPhase12 struct {
+	PA    *struct{} `json:"pa"`
 	Venue *struct {
 		Speakers json.RawMessage `json:"speakers"`
 		Subs     json.RawMessage `json:"subs"`
 	} `json:"venue"`
+	Sub     *struct{} `json:"sub"`
 	Spatial *struct {
 		PaDirectivity json.RawMessage `json:"paDirectivity"`
 		PaHorizDeg    json.RawMessage `json:"paHorizDeg"`
@@ -414,12 +422,26 @@ type rawPhase12 struct {
 		WallMaterial    json.RawMessage `json:"wallMaterial"`
 		AudienceDensity json.RawMessage `json:"audienceDensity"`
 		PaCoupling      json.RawMessage `json:"paCoupling"`
+		SubCoupling     json.RawMessage `json:"subCoupling"`
 	} `json:"reverb"`
+}
+
+// isAbsent は項目が無いか null か(null は既定値を上書きしないので、無いのと同じに扱う)。
+func isAbsent(v json.RawMessage) bool { return len(v) == 0 || string(v) == "null" }
+
+// hasContent は、会場か音作りの項目を持つJSONか(空なら新規の既定値をそのまま使う)。
+func (r rawPhase12) hasContent() bool {
+	return r.PA != nil || r.Venue != nil || r.Sub != nil || r.Spatial != nil || r.Reverb != nil
 }
 
 // isWithoutPaCoupling は、PAの放射を残響に反映する前に保存したJSONか。今までの音を保つため、反映0で読む。
 func (r rawPhase12) isWithoutPaCoupling() bool {
-	return (r.Spatial != nil || r.Reverb != nil) && (r.Reverb == nil || len(r.Reverb.PaCoupling) == 0)
+	return (r.Spatial != nil || r.Reverb != nil) && (r.Reverb == nil || isAbsent(r.Reverb.PaCoupling))
+}
+
+// isWithoutSubCoupling は、サブの放射を残響に反映する前に保存したJSONか。今までの音を保つため、反映0で読む。
+func (r rawPhase12) isWithoutSubCoupling() bool {
+	return r.hasContent() && (r.Reverb == nil || isAbsent(r.Reverb.SubCoupling))
 }
 
 func (r rawPhase12) isLegacyWithoutPhase12() bool {
@@ -455,6 +477,12 @@ func Parse(data []byte) (Project, error) {
 	}
 	if raw.Venue != nil && len(raw.Venue.Subs) > 0 {
 		p.Venue.Subs = nil
+	} else if raw.hasContent() {
+		p.Venue.Subs = legacyDefaultSubs()
+	}
+	if raw.hasContent() {
+		// 既定のサブをカーディオイドに変える前に保存したデータで、欠けた項目に新しい既定値が入らないようにする。
+		p.Sub.SetSubSetup(ClassicSubSetup())
 	}
 	if raw.isLegacyWithoutPhase12() {
 		p.Spatial.PaDirectivity = "omni"
@@ -468,6 +496,9 @@ func Parse(data []byte) (Project, error) {
 	}
 	if raw.isWithoutPaCoupling() {
 		p.Reverb.PaCoupling = 0
+	}
+	if raw.isWithoutSubCoupling() {
+		p.Reverb.SubCoupling = 0
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return Project{}, fmt.Errorf("project: %w", err)

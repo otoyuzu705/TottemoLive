@@ -125,23 +125,28 @@ func designFIR(sr, taps int, normDC bool, attnDb func(f float64) float64) []floa
 // designFIRMag は、片側FFTビン(0〜ナイキスト)の振幅 magAt(k, f) を持つ線形位相FIR(長さ taps、奇数を想定)を、
 // 周波数サンプリングで設計してHann窓を掛けて作る。
 func designFIRMag(sr, taps int, normDC bool, magAt func(k int, f float64) float64) []float32 {
+	return designFIRMagGrid(sr, taps, airGrid, normDC, magAt)
+}
+
+// designFIRMagGrid は FFT長 grid を指定する版。周波数の刻みは sr/grid。時間側の折り返しを避けるため、grid は taps 以上にする。
+func designFIRMagGrid(sr, taps, grid int, normDC bool, magAt func(k int, f float64) float64) []float32 {
 	// 周波数応答(振幅)を、0〜ナイキストの片側のbinに並べる。位相はゼロ(あとで中心にずらして線形位相にする)
-	spec := make([]complex128, airGrid/2+1)
+	spec := make([]complex128, grid/2+1)
 	for k := range spec {
-		m := magAt(k, float64(k)*float64(sr)/airGrid)
+		m := magAt(k, float64(k)*float64(sr)/float64(grid))
 		if math.IsNaN(m) || math.IsInf(m, 0) || m < 0 {
 			m = 0
 		}
 		spec[k] = complex(m, 0)
 	}
-	imp := fourier.NewFFT(airGrid).Sequence(nil, spec) // ゼロ位相のインパルス応答(循環)。正規化は airGrid で割る
+	imp := fourier.NewFFT(grid).Sequence(nil, spec) // ゼロ位相のインパルス応答(循環)。正規化は grid で割る
 	h := make([]float32, taps)
 	c := (taps - 1) / 2
 	var sum float64
 	for i := range h {
-		n := ((i-c)%airGrid + airGrid) % airGrid                   // 中心(0)の前後
+		n := ((i-c)%grid + grid) % grid                            // 中心(0)の前後
 		w := 0.5 + 0.5*math.Cos(math.Pi*float64(i-c)/float64(c+1)) // Hann窓
-		v := imp[n] / airGrid * w
+		v := imp[n] / float64(grid) * w
 		h[i] = float32(v)
 		sum += v
 	}

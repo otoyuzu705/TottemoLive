@@ -15,7 +15,7 @@ import (
 func procProject(preset string, subOn bool, speakers int) project.Project {
 	p := baseProject()
 	p.Sources = []project.Source{{ID: "x", Path: "unused.wav", Role: project.RoleMix}}
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	p.Venue.Preset = preset
 	p.Venue = applyVenueForTest(p, preset).Venue
 	if speakers == 1 {
@@ -100,6 +100,46 @@ func TestDirectAndReverbProcChunkInvariance(t *testing.T) {
 			}
 		}
 	}
+}
+
+// 物理サブモデル(標準のカーディオイド)の直接音も、バスの区切り方に依らず一致する。
+// 参照実装は物理サブモデルを持たないので、全体を一度に渡した結果と比べる。
+func TestDirectProcChunkInvarianceCardioid(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(63))
+	for _, id := range []string{"hall", "outdoor"} {
+		p, err := venue.Apply(project.New(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Sources = []project.Source{{ID: "x", Path: "unused.wav", Role: project.RoleMix}}
+		pp, err := prepare(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []int{1, 30001, 140000} {
+			bus := randBus(rng, n)
+			total := n + maxTailSamplesForTest(pp)
+			run := func(size int) [][]float32 {
+				d := newDirectProc(pp)
+				for from := 0; from < n; from += size {
+					d.Push(sliceBus(bus, from, min(from+size, n)))
+				}
+				d.Flush()
+				return d.out.collect(total)
+			}
+			want := run(n)
+			for _, size := range []int{997, 4096, 65536} {
+				if m, k := compareAudio(t, "direct", run(size), want); m != 0 || k != 0 {
+					t.Fatalf("%s n=%d chunk=%d: direct differs", id, n, size)
+				}
+			}
+		}
+	}
+}
+
+func maxTailSamplesForTest(pp *prepared) int {
+	return legacyMaxTailSamples(pp.pr) + subPhysicalTail(pp)
 }
 
 func TestPAProcChunkInvariance(t *testing.T) {

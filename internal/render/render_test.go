@@ -35,7 +35,7 @@ func makeSource(t *testing.T, dir string) string {
 func testProject(src string) project.Project {
 	p := baseProject()
 	p.Sources = []project.Source{{ID: "s", Path: src, Role: project.RoleMix}}
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	return p
 }
 

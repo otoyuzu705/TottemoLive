@@ -12,8 +12,8 @@ import (
 
 func TestSubPhase34DefaultsAndParams(t *testing.T) {
 	p := project.New()
-	if p.Sub.Model != project.SubModelClassic {
-		t.Errorf("sub.model default = %q, want %q", p.Sub.Model, project.SubModelClassic)
+	if p.Sub.Model != project.SubModelPhysical {
+		t.Errorf("sub.model default = %q, want %q", p.Sub.Model, project.SubModelPhysical)
 	}
 	if p.Sub.ReflectionMix != 0.35 {
 		t.Errorf("sub.reflectionMix default = %v, want 0.35", p.Sub.ReflectionMix)
@@ -21,8 +21,8 @@ func TestSubPhase34DefaultsAndParams(t *testing.T) {
 	if p.Sub.ModeMix != 0.2 {
 		t.Errorf("sub.modeMix default = %v, want 0.2", p.Sub.ModeMix)
 	}
-	if p.Sub.Alignment != project.SubAlignFOH {
-		t.Errorf("sub.alignment default = %q, want %q", p.Sub.Alignment, project.SubAlignFOH)
+	if p.Sub.Alignment != project.SubAlignManual {
+		t.Errorf("sub.alignment default = %q, want %q", p.Sub.Alignment, project.SubAlignManual)
 	}
 
 	// Verify all 4 new Sub fields are registered in internal/params
@@ -97,7 +97,7 @@ func TestSubPhase34ClampAndLegacyParse(t *testing.T) {
 	if loaded.Sub != p2.Sub {
 		t.Errorf("sub round-trip mismatch: got %+v want %+v", loaded.Sub, p2.Sub)
 	}
-	if loaded.Venue.Subs[0] != p2.Venue.Subs[0] || loaded.Venue.Subs[1].SubPolarity != "" {
+	if loaded.Venue.Subs[0] != p2.Venue.Subs[0] || loaded.Venue.Subs[1] != p2.Venue.Subs[1] {
 		t.Errorf("subs round-trip mismatch: %+v", loaded.Venue.Subs)
 	}
 

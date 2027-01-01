@@ -17,8 +17,9 @@ func TestPreviewCacheInvalidationPhase12(t *testing.T) {
 	dir := t.TempDir()
 	base := project.New()
 	base.Spatial.SetPASetup(project.OmniPASetup())
+	base.Sub.SetSubSetup(project.ClassicSubSetup())
 	base.Sources = []project.Source{{ID: "s", Path: makeSource(t, dir), Role: project.RoleMix}}
-	base.Venue = project.DefaultVenue()
+	base.Venue = classicVenue()
 	base.Venue.Preset = "livehouse"
 	live, _ := venue.Get("livehouse")
 	base.Venue.Speakers = live.Speakers
@@ -340,7 +341,7 @@ func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 // KEMAR時は headShadow を変えても直接音・初期反射の両段キーが変わらず、合成時は両段キーが変わること。
 func TestHeadShadowKeyKemarVsSynthetic(t *testing.T) {
 	base := project.New()
-	base.Venue = project.DefaultVenue()
+	base.Venue = classicVenue()
 	pp := func(hrir string, shadow float64) *prepared {
 		p := base.Clone()
 		p.Spatial.HrirSet = hrir

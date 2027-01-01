@@ -20,6 +20,7 @@ import {
   subDelayOf,
   subGainOf,
   subModelOf,
+  subSetupDefaultFor,
   subModeMixOf,
   subPolarityOf,
   subReflectionMixOf,
@@ -137,4 +138,16 @@ test('add/id/clamp helpers enforce max 8 subs and value bounds', () => {
   assert.equal(clampSubCoordY(50, 30), 30)
   assert.equal(clampSubCoordZ(0, 10), 0.1)
   assert.equal(clampSubCoordZ(20, 10), 10)
+})
+
+test('音響モデルと時間合わせの既定値は、今のサブの並びに合わせる', () => {
+  const manual = { model: 'physical', alignment: 'manual' }
+  const auto = { model: 'classic', alignment: 'foh' }
+  assert.deepEqual(subSetupDefaultFor(buildSubPreset('cardioid', 30, 40).subs), manual)
+  for (const id of ['lr', 'center', 'line'] as const) {
+    assert.deepEqual(subSetupDefaultFor(buildSubPreset(id, 30, 40).subs), auto)
+  }
+  assert.deepEqual(subSetupDefaultFor([{}, {}]), auto)
+  assert.deepEqual(subSetupDefaultFor([{ subGainDb: -3 }]), manual)
+  assert.deepEqual(subSetupDefaultFor(undefined), auto)
 })

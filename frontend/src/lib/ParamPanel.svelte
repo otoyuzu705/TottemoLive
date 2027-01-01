@@ -5,7 +5,7 @@
   import { app } from './store.svelte'
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
-  import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath } from './subArray'
+  import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath, subSetupDefaultFor } from './subArray'
   import { createDebouncedLatest } from './subHeatmap'
   import {
     SUB_TIMING_DEBOUNCE_MS,
@@ -281,6 +281,9 @@
       const v = pr ? getPath(pr, spec.path.replace('spatial.', 'pa.')) : undefined
       if (typeof v === 'number' || typeof v === 'string') return v
     }
+    // ↺ はサブの配置を戻さないので、会場ではなく今の並びに合う値にする
+    if (spec.path === 'sub.model') return subSetupDefaultFor(app.proj?.venue.subs).model
+    if (spec.path === 'sub.alignment') return subSetupDefaultFor(app.proj?.venue.subs).alignment
     if (spec.path.startsWith('reverb.')) {
       const v = pr ? getPath(pr, spec.path) : undefined
       if (typeof v === 'number') return v

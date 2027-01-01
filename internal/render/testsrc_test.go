@@ -59,7 +59,7 @@ func twoSourceProject(t *testing.T) project.Project {
 		{ID: "a", Path: a, Role: project.RoleMix, GainDb: -2},
 		{ID: "b", Path: b, Role: project.RoleMix, GainDb: 1.5},
 	}
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	p.Venue.Preset = "livehouse"
 	return p
 }
@@ -105,7 +105,7 @@ func synthOpener(ctx context.Context, path string, sr int, progress func(float64
 func synthProject(sec int) project.Project {
 	p := baseProject()
 	p.Sources = []project.Source{{ID: "s", Path: "synth:" + strconv.Itoa(sec), Role: project.RoleMix}}
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	p.Venue.Preset = "livehouse"
 	return p
 }
@@ -135,5 +135,14 @@ func baseProject() project.Project {
 	p.Spatial.PaDirectivity = "omni"
 	p.Reverb.EarlyMix = 0
 	p.Reverb.AudienceDensity = 0
+	p.Venue = classicVenue()
+	p.Sub.SetSubSetup(project.ClassicSubSetup())
 	return p
+}
+
+// classicVenue は、サブを左右1台ずつにした既定の会場(既定をカーディオイドに変える前の配置)。
+func classicVenue() project.Venue {
+	v := project.DefaultVenue()
+	v.Subs = []project.Speaker{{ID: "SubL", X: -7, Y: 1, Z: 0.3}, {ID: "SubR", X: 7, Y: 1, Z: 0.3}}
+	return v
 }
