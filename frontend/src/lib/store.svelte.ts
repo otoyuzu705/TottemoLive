@@ -78,7 +78,7 @@ class AppState {
   private appliedBaselineSeq = 0
   private fillBaselineSeq = 0
   /** 種類ごとに数える(続けて両方を追加しても、先の結果を捨てない) */
-  private addFillSeq: Record<FillKind, number> = { front: 0, side: 0 }
+  private addFillSeq: Record<FillKind, number> = { front: 0, side: 0, delay: 0 }
   /** 先行プレビューの要求の通し番号(新しい要求や曲全体の到着で、古いものを捨てる) */
   private winSeq = 0
   /** 処理中のプレビューのプロジェクト(窓の外へシークされたとき、同じ値で窓を作り直す)。無ければ null */
@@ -286,7 +286,7 @@ class AppState {
     }
   }
 
-  // --- 補助スピーカー(フロントフィル・サイドアレイ)・ミュート/単独再生 ---
+  // --- 補助スピーカー(フロントフィル・サイドアレイ・ディレイスピーカー)・ミュート/単独再生 ---
 
   async addDefaultFills(kind: FillKind) {
     if (!this.proj) return
@@ -295,7 +295,8 @@ class AppState {
     const resetSeq = this.layoutResetSeq
     const mine = ++this.addFillSeq[kind]
     try {
-      const next = await (kind === 'side' ? Go.AddDefaultSideArrays(beforeProj) : Go.AddDefaultFrontFills(beforeProj))
+      const add = { front: Go.AddDefaultFrontFills, side: Go.AddDefaultSideArrays, delay: Go.AddDefaultDelaySpeakers }[kind]
+      const next = await add(beforeProj)
       if (mine !== this.addFillSeq[kind] || !this.proj || this.layoutResetSeq !== resetSeq) return
       if (fillLayoutKey(this.proj) !== beforeLayoutKey) return
       // 既存の比較元がなければ追加前を比較元にする(VenueMap 側で判定)
@@ -305,7 +306,7 @@ class AppState {
         presetId: beforeProj.venue.preset,
         resetSeq,
       }
-      // 待つ間に編集された、もう一方の種類はそのまま残す
+      // 待つ間に編集された、ほかの種類はそのまま残す
       this.proj.venue.fills = replaceFillsOfKind(this.proj.venue.fills, kind, fillsOfKind(next.venue.fills, kind))
     } catch (e) {
       if (mine === this.addFillSeq[kind]) this.fail(e)

@@ -3,7 +3,7 @@ import { clamp } from './format.ts'
 export const FILL_GAIN_MIN = -40
 export const FILL_GAIN_MAX = 12
 export const FILL_DELAY_MIN = 0
-export const FILL_DELAY_MAX = 200
+export const FILL_DELAY_MAX = 500
 export const FILL_LOWCUT_MIN = 20
 export const FILL_LOWCUT_MAX = 500
 export const FILL_DEFAULT_LOWCUT = 120
@@ -28,33 +28,47 @@ export const SIDE_LOUD_WARN_TEXT = '提案より大きく、左右の席でサ�
 export const SIDE_ENOUGH_DB = -4.0
 export const SIDE_ENOUGH_TEXT =
   '左右端の席にもメインの音が届いています。サイドアレイを足すと、打ち消しで音色が変わることがあります'
+export const DELAY_LOUD_WARN_TEXT = '提案より大きく、後方の席で音がステージではなくディレイスピーカーから聴こえやすくなります'
+export const DELAY_ENOUGH_DB = -2.5
+export const DELAY_ENOUGH_TEXT =
+  '後方の席にもメインの音が届いています。ディレイスピーカーを足す効果は小さく、打ち消しで音色が変わることがあります'
 export const MUTE_SOLO_BANNER_TEXT = '一部の系統だけが鳴る設定です(書き出しにも反映されます)'
 
 export type FillInput = 'mono' | 'left' | 'right'
-/** 補助スピーカーの種類。front = フロントフィル、side = サイドアレイ */
-export type FillKind = 'front' | 'side'
+/** 補助スピーカーの種類。front = フロントフィル、side = サイドアレイ、delay = ディレイスピーカー */
+export type FillKind = 'front' | 'side' | 'delay'
 /** 単独再生。'fill' はフロントフィル(サイドアレイを足す前のプロジェクトと同じ意味を保つ) */
-export type VenueSolo = '' | 'main' | 'sub' | 'fill' | 'side'
+export type VenueSolo = '' | 'main' | 'sub' | 'fill' | 'side' | 'delay'
 
-export const FILL_KINDS: readonly { kind: FillKind; label: string; solo: 'fill' | 'side' }[] = [
-  { kind: 'front', label: 'フロントフィル', solo: 'fill' },
-  { kind: 'side', label: 'サイドアレイ', solo: 'side' },
+export const FILL_KINDS: readonly { kind: FillKind; label: string; short: string; solo: 'fill' | 'side' | 'delay' }[] = [
+  { kind: 'front', label: 'フロントフィル', short: 'FF', solo: 'fill' },
+  { kind: 'side', label: 'サイドアレイ', short: 'サイド', solo: 'side' },
+  { kind: 'delay', label: 'ディレイスピーカー', short: 'ディレイ', solo: 'delay' },
 ]
 
-/** Go の Normalize と同じく、"side" 以外はフロントフィルとして扱う */
+/** Go の Normalize と同じく、"side" / "delay" 以外はフロントフィルとして扱う */
 export function fillKindOf(f: { kind?: string }): FillKind {
-  return f.kind === 'side' ? 'side' : 'front'
+  return f.kind === 'side' || f.kind === 'delay' ? f.kind : 'front'
+}
+
+function fillKindInfo(f: { kind?: string }) {
+  const kind = fillKindOf(f)
+  return FILL_KINDS.find((k) => k.kind === kind)!
 }
 
 export function fillKindLabel(f: { kind?: string }): string {
-  return fillKindOf(f) === 'side' ? 'サイドアレイ' : 'フロントフィル'
+  return fillKindInfo(f).label
+}
+
+export function fillKindShort(f: { kind?: string }): string {
+  return fillKindInfo(f).short
 }
 
 export function fillsOfKind<T extends { kind?: string }>(fills: readonly T[] | undefined, kind: FillKind): T[] {
   return (fills ?? []).filter((f) => fillKindOf(f) === kind)
 }
 
-/** 指定した種類だけを next に入れ替えた一覧(フロントフィル → サイドアレイの順)を返す */
+/** 指定した種類だけを next に入れ替えた一覧(FILL_KINDS の順)を返す */
 export function replaceFillsOfKind<T extends { kind?: string }>(
   fills: readonly T[] | undefined,
   kind: FillKind,
@@ -220,7 +234,7 @@ export function parseAndClampFillField(
 }
 
 export function sanitizeVenueSolo(v: string | undefined): VenueSolo {
-  if (v === 'main' || v === 'sub' || v === 'fill' || v === 'side') return v
+  if (v === 'main' || v === 'sub' || v === 'fill' || v === 'side' || v === 'delay') return v
   return ''
 }
 
@@ -250,7 +264,7 @@ export function isSubAudible(venue: FillVenueLike | null | undefined, subEnabled
 export function isFillAudible(venue: FillVenueLike | null | undefined, fill: Pick<FillLike, 'muted' | 'kind'>): boolean {
   if (!venue) return false
   const solo = sanitizeVenueSolo(venue.solo)
-  if (solo !== '') return solo === (fillKindOf(fill) === 'side' ? 'side' : 'fill')
+  if (solo !== '') return solo === fillKindInfo(fill).solo
   return !fill.muted
 }
 
@@ -338,9 +352,10 @@ export function getFillLoudWarning(
   kind: FillKind,
 ): string {
   const diff = computeFillMinusMainDb(sug)
-  if (kind === 'side') {
-    // 左右端ではメインが届かないぶんサイドが大きくて当然なので、提案との差で判断する
-    return diff !== null && sug && diff - sug.fillMinusMainDb > FILL_LOUD_WARN_DB ? SIDE_LOUD_WARN_TEXT : ''
+  if (kind !== 'front') {
+    // 左右端や後方ではメインが届かないぶん補助が大きくて当然なので、提案との差で判断する
+    const text = kind === 'side' ? SIDE_LOUD_WARN_TEXT : DELAY_LOUD_WARN_TEXT
+    return diff !== null && sug && diff - sug.fillMinusMainDb > FILL_LOUD_WARN_DB ? text : ''
   }
   if (diff !== null && diff > FILL_LOUD_WARN_DB) {
     return FILL_LOUD_WARN_TEXT
@@ -349,12 +364,13 @@ export function getFillLoudWarning(
 }
 
 /**
- * メインだけで左右端まで届いていて、サイドアレイの効果が小さいときの案内を返す(それ以外は空文字)。
- * 代表席(左右端)でのメインが客席中央より 4 dB 以上は下がらないことを目安にする。
+ * メインだけで受け持ちの席まで届いていて、補助の効果が小さいときの案内を返す(それ以外は空文字)。
+ * 代表席でのメインが客席中央から下がる量を目安にする(左右端は 4 dB、後方は 2.5 dB)。フロントフィルには出さない。
  */
-export function getSideCoverageHint(sug: FillGainSuggestionLike | null | undefined): string {
-  if (!sug || !Number.isFinite(sug.mainDb) || !Number.isFinite(sug.centerMainDb)) return ''
-  return sug.mainDb - sug.centerMainDb > SIDE_ENOUGH_DB ? SIDE_ENOUGH_TEXT : ''
+export function getCoverageHint(sug: FillGainSuggestionLike | null | undefined, kind: FillKind): string {
+  if (kind === 'front' || !sug || !Number.isFinite(sug.mainDb) || !Number.isFinite(sug.centerMainDb)) return ''
+  const [limit, text] = kind === 'side' ? [SIDE_ENOUGH_DB, SIDE_ENOUGH_TEXT] : [DELAY_ENOUGH_DB, DELAY_ENOUGH_TEXT]
+  return sug.mainDb - sug.centerMainDb > limit ? text : ''
 }
 
 /**

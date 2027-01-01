@@ -29,7 +29,7 @@
     fillsOfKind,
     getFillDelayWarnings,
     getFillLoudWarning,
-    getSideCoverageHint,
+    getCoverageHint,
     parseAndClampFillField,
     sanitizeFillInput,
     sanitizeVenueSolo,
@@ -487,7 +487,7 @@
         {@const gainSug = fillGainSugs[k.kind]}
         {@const loudWarning = getFillLoudWarning(gainSug, k.kind)}
         {@const minusMainDb = computeFillMinusMainDb(gainSug)}
-        {@const coverageHint = k.kind === 'side' ? getSideCoverageHint(gainSug) : ''}
+        {@const coverageHint = getCoverageHint(gainSug, k.kind)}
         <div class="fill-section" role="group" aria-label={k.label}>
           <div class="fill-kind">{k.label}</div>
           <div class="fill-actions">

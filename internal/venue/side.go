@@ -83,8 +83,11 @@ func SideArrayBoundaryPoint(pr Preset, mains []project.Speaker, f project.Fill) 
 
 // FillDelayRef は補助スピーカー f の種類に応じた、遅延提案の代表席と時間差(ms)を返す。
 func FillDelayRef(pr Preset, mains []project.Speaker, f project.Fill) (point [3]float64, offsetMs float64) {
-	if f.Kind == project.FillKindSide {
+	switch f.Kind {
+	case project.FillKindSide:
 		return SideArrayBoundaryPoint(pr, mains, f), DefaultSideArrayOffsetMs
+	case project.FillKindDelay:
+		return delaySeat(pr, f, delayRearFrac), DefaultDelayOffsetMs
 	}
 	return DefaultFrontFillRefPoint(pr, f), DefaultFrontFillOffsetMs
 }

@@ -39,21 +39,23 @@ const (
 
 	FillKindFront = "front" // フロントフィル(ステージ前端から前方の席を補う)
 	FillKindSide  = "side"  // サイドアレイ(メインの外側に吊り、左右端の席を補う)
+	FillKindDelay = "delay" // ディレイスピーカー(客席の中ほどに吊り、後方の席を補う)
 
 	FillInputMono  = "mono"
 	FillInputLeft  = "left"
 	FillInputRight = "right"
 
-	SoloNone = ""
-	SoloMain = "main"
-	SoloSub  = "sub"
-	SoloFill = "fill" // フロントフィル(サイドアレイを足す前のプロジェクトと同じ意味を保つ)
-	SoloSide = "side" // サイドアレイ
+	SoloNone  = ""
+	SoloMain  = "main"
+	SoloSub   = "sub"
+	SoloFill  = "fill"  // フロントフィル(サイドアレイを足す前のプロジェクトと同じ意味を保つ)
+	SoloSide  = "side"  // サイドアレイ
+	SoloDelay = "delay" // ディレイスピーカー
 
 	FillGainMinDb     = -40.0
 	FillGainMaxDb     = 12.0
 	FillDelayMinMs    = 0.0
-	FillDelayMaxMs    = 200.0
+	FillDelayMaxMs    = 500.0
 	FillLowCutMinHz   = 20.0
 	FillLowCutMaxHz   = 500.0
 	FillDefaultLowCut = 120.0
@@ -84,10 +86,10 @@ type Speaker struct {
 	SubGainDb   float64 `json:"subGainDb,omitempty"`   // サブ専用(physical時のみ): 個別ゲイン(dB, -24..12)
 }
 
-// Fill は補助スピーカー(フロントフィル・サイドアレイ)。メインPA(Speakers)・サブ(Subs)とは別リストで扱う。
+// Fill は補助スピーカー(フロントフィル・サイドアレイ・ディレイスピーカー)。メインPA(Speakers)・サブ(Subs)とは別リストで扱う。
 type Fill struct {
 	ID         string  `json:"id"`
-	Kind       string  `json:"kind"` // "front" / "side"(空・未知は "front")
+	Kind       string  `json:"kind"` // "front" / "side" / "delay"(空・未知は "front")
 	X          float64 `json:"x"`
 	Y          float64 `json:"y"`
 	Z          float64 `json:"z"`
@@ -103,7 +105,7 @@ type Fill struct {
 }
 
 // Venue は会場。Speakers はメインPA、Subs はサブウーファー(低域だけを受け持つ)、Fills は補助スピーカーの位置。
-// Solo が空でないときは、指定された系統("main" / "sub" / "fill"(フロントフィル) / "side")だけを鳴らす(ミュートより優先)。
+// Solo が空でないときは、指定された系統("main" / "sub" / "fill"(フロントフィル) / "side" / "delay")だけを鳴らす(ミュートより優先)。
 type Venue struct {
 	Preset    string    `json:"preset"`
 	Speakers  []Speaker `json:"speakers"`
@@ -262,7 +264,7 @@ func (p *Project) Normalize() {
 	normalizeSubSpeakers(p.Venue.Speakers)
 	normalizeFills(p.Venue.Fills)
 	switch p.Venue.Solo {
-	case SoloNone, SoloMain, SoloSub, SoloFill, SoloSide:
+	case SoloNone, SoloMain, SoloSub, SoloFill, SoloSide, SoloDelay:
 	default:
 		p.Venue.Solo = SoloNone
 	}
@@ -326,7 +328,7 @@ func normalizeFills(fills []Fill) {
 		seen[id] = true
 		f.ID = id
 
-		if f.Kind != FillKindSide {
+		if f.Kind != FillKindSide && f.Kind != FillKindDelay {
 			f.Kind = FillKindFront
 		}
 		if !isFinite(f.X) {

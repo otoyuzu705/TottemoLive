@@ -83,8 +83,8 @@ func TestSuggestFillDelay(t *testing.T) {
 		t.Errorf("shortfall %v != -raw %v", neg.ShortfallMs, -neg.RawDelayMs)
 	}
 
-	// 上限(200 ms)超過ケース
-	capSug, err := SuggestFillDelay(p, arena, 2, pt, 250)
+	// 上限超過ケース
+	capSug, err := SuggestFillDelay(p, arena, 2, pt, project.FillDelayMaxMs+50)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,11 +25,11 @@ const (
 
 // FillDelaySuggestion はフィルの遅延提案の結果。
 type FillDelaySuggestion struct {
-	DelayMs     float64    `json:"delayMs"`     // 提案する delayMs (0..200)
+	DelayMs     float64    `json:"delayMs"`     // 提案する delayMs (0..500)
 	RawDelayMs  float64    `json:"rawDelayMs"`  // クランプ前の必要遅延(ms)
 	ShortfallMs float64    `json:"shortfallMs"` // 必要な遅延が負のときの不足量(ms、>= 0)
 	Negative    bool       `json:"negative"`    // 必要な遅延が負だった(フィルが既にメインより遅い)
-	Capped      bool       `json:"capped"`      // 上限(200 ms)を超えた
+	Capped      bool       `json:"capped"`      // 上限(500 ms)を超えた
 	Point       [3]float64 `json:"point"`       // 計算に使った代表席
 	OffsetMs    float64    `json:"offsetMs"`    // 指定されたオフセット(ms)
 }

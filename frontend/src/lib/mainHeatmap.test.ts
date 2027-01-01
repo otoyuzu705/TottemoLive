@@ -570,6 +570,12 @@ test('front/side targets appear only when both kinds exist, and resolve to Go ta
   assert.equal(formatMainTargetValue(sel), 'side')
   assert.deepEqual(resolveMainTargetRequestFields(sel, spk, [ff, sl]), { target: 'side', speakerIndex: -1 })
   assert.deepEqual(sanitizeMainTarget(sel, spk, [ff, sl]), sel)
+  const dl = { id: 'DL1', kind: 'delay' }
+  assert.deepEqual(values([ff, dl]).slice(0, 5), ['all', 'main', 'fill', 'front', 'delay'])
+  const selDelay = parseMainTargetValue('delay')
+  assert.deepEqual(resolveMainTargetRequestFields(selDelay, spk, [ff, sl, dl]), { target: 'delay', speakerIndex: -1 })
+  assert.deepEqual(sanitizeMainTarget(selDelay, spk, [sl, dl]), selDelay)
+  assert.deepEqual(sanitizeMainTarget(selDelay, spk, [dl]), { kind: 'fill' })
   assert.deepEqual(sanitizeMainTarget(sel, spk, [sl]), { kind: 'fill' })
   assert.deepEqual(sanitizeMainTarget(sel, spk, [ff]), { kind: 'all' })
   assert.deepEqual(sanitizeMainTarget(sel, spk, []), { kind: 'all' })
