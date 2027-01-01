@@ -2,20 +2,44 @@ package separate
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// 偽のDemucsをビルドして TOTTEMOLIVE_DEMUCS に設定する。
+var stubDir string // 偽のDemucsの置き場所。TestMain が作って消す
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "stubdemucs-")
+	if err != nil {
+		panic(err)
+	}
+	stubDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// buildStub は偽のDemucsを最初の1回だけビルドする(ビルドに1本あたり数秒かかるので、全テストで使い回す)。
+var buildStub = sync.OnceValues(func() (string, error) {
+	exe := filepath.Join(stubDir, "demucs.exe")
+	if out, err := exec.Command("go", "build", "-o", exe, "./testdata/stubdemucs").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build stub: %w\n%s", err, out)
+	}
+	return exe, nil
+})
+
+// useStub は偽のDemucsを TOTTEMOLIVE_DEMUCS に設定する。
 func useStub(t *testing.T) {
 	t.Helper()
-	exe := filepath.Join(t.TempDir(), "demucs.exe")
-	if out, err := exec.Command("go", "build", "-o", exe, "./testdata/stubdemucs").CombinedOutput(); err != nil {
-		t.Fatalf("build stub: %v\n%s", err, out)
+	exe, err := buildStub()
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("TOTTEMOLIVE_DEMUCS", exe)
 }

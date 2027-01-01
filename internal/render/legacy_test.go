@@ -352,6 +352,7 @@ func compareAudio(t *testing.T, name string, got, want [][]float32) (maxDiff flo
 
 // 現行(参照)の全体処理と、Render の出力が、チャンクの大きさに依らず一致する。
 func TestLegacyMatchesRender(t *testing.T) {
+	t.Parallel()
 	base := twoSourceProject(t)
 	cases := []struct {
 		name string
@@ -442,6 +443,7 @@ func legacyOriginal(ctx context.Context, p project.Project) ([][]float32, error)
 }
 
 func TestOriginalMatchesLegacy(t *testing.T) {
+	t.Parallel()
 	p := twoSourceProject(t)
 	want, err := legacyOriginal(context.Background(), p)
 	if err != nil {

@@ -139,6 +139,7 @@ func TestExportWAV(t *testing.T) {
 
 // パラメーターを変えると音が変わる(反映漏れの検出)。
 func TestParametersAffectOutput(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := testProject(makeSource(t, dir))
 	base.Venue.Preset = "livehouse" // 速く回すため残響の短い会場で

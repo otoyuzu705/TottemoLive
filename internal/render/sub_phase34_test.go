@@ -175,6 +175,7 @@ func TestSubPhysicalChunkPreviewAndWindow(t *testing.T) {
 
 // Phase 3-4 の新規サブ項目が、正しいモード・キャッシュ段だけを再計算させること。
 func TestPreviewCacheInvalidationSubPhase34(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	base := testProject(makeSource(t, dir))
 	base.Venue.Preset = "livehouse"
