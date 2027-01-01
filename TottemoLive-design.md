@@ -125,7 +125,7 @@ type ParamSpec struct {
 | | `pa.compReleaseMs` | コンプ リリース(詳細) | 20〜1000 ms | 150 | PA |
 | | `pa.drive` | 歪み | 0〜1 | 0.2 | PA |
 | サブウーファー | `sub.enabled` | サブウーファー | off / on | on | 直接音・会場残響 |
-| | `sub.levelDb` | サブ レベル | -30〜+12 dB | +3 | 直接音・会場残響 |
+| | `sub.levelDb` | サブ レベル | -30〜+12 dB | 0 | 直接音・会場残響 |
 | | `sub.crossoverHz` | クロスオーバー周波数 | 50〜150 Hz | 90 | 直接音・会場残響 |
 | | `sub.model` | 低域の計算方法 | classic / physical | classic | サブ経路 |
 | | `sub.alignment` | 基準点での自動整合 / 手動 | foh / manual | foh | 物理モデル |
@@ -142,7 +142,7 @@ type ParamSpec struct {
 | | `spatial.paHorizDeg` / `paVertDeg` | 水平・垂直の開き | 40〜160° / 20〜120° | 90° / 60° | 直接音・初期反射 |
 | | `spatial.arrayElements` / `arrayLengthM` / `arraySplayDeg` | 素子数・全長・全開き角 | 1〜16 / 0.5〜8 m / 0〜60° | 8 / 2.4 m / 4° | 直接音・初期反射 |
 | | `spatial.arrayCurve` | 下段への集中(詳細ラインアレイのみ。1で均等な円弧、大きいほど下段だけを強く曲げる) | 1〜4 | 1 | 直接音・初期反射 |
-| 初期反射 | `reverb.earlyMix` | 反射の音量倍率 | 0〜1.5 | 0.5 | ミックス |
+| 初期反射 | `reverb.earlyMix` | 反射の音量倍率 | 0〜1.5 | 0.25(アリーナ。他の会場はプリセットの値) | ミックス |
 | | `reverb.earlyOrder` | 反射次数の上限 | 1〜2 | 2 | 初期反射 |
 | 会場 | `reverb.ceilingHeightM` | 天井高 | 0〜80 m | 25 m | 初期反射・臨界距離 |
 | | `reverb.wallMaterial` | 壁・天井の材質 | concrete / wood / curtain / carpet / membrane / outdoor | concrete | 初期反射・臨界距離 |
@@ -156,8 +156,8 @@ type ParamSpec struct {
 | | `reverb.highDecayScale` | 高域の残響の長さ | 0.2〜1倍 | 会場ごと(0.55〜0.8) | 会場残響 |
 | | `reverb.highDecayHz` | 高域の残響の境界周波数(詳細) | 2000〜12000 Hz | 4000 | 会場残響 |
 | | `reverb.lowCoherence` | 低域の左右の相関 | 0〜1 | 1 | 会場残響 |
-| | `reverb.lowDecayScale` | 低域の残響の長さ | 0.5〜2.5倍 | 会場ごと(1.0〜1.4) | 会場残響 |
-| | `reverb.lowLevelDb` | 低域の残響レベル | -12〜+12 dB | 会場ごと(0〜+3) | 会場残響 |
+| | `reverb.lowDecayScale` | 低域の残響の長さ | 0.5〜2.5倍 | 会場ごと(アリーナ 1.0。1.0〜1.4) | 会場残響 |
+| | `reverb.lowLevelDb` | 低域の残響レベル | -12〜+12 dB | 会場ごと(アリーナ 0。0〜+3) | 会場残響 |
 | | `reverb.buildUpMs` | 残響の立ち上がり(中高域) | 0〜300 ms | 20(アリーナ。他の会場は 0) | 会場残響 |
 | | `reverb.lowBuildUpMs` | 低域の残響の立ち上がり | 0〜300 ms | 25(アリーナ。他の会場は 0) | 会場残響 |
 | | `reverb.lowCrossoverHz` | 低域の境界周波数(詳細) | 80〜500 Hz | 250 | 会場残響 |
@@ -353,7 +353,7 @@ TottemoLive/
     "compReleaseMs": 150,
     "drive": 0.2
   },
-  "sub": { "enabled": "on", "levelDb": 3, "crossoverHz": 90, "model": "classic", "alignment": "foh", "reflectionMix": 0.35, "modeMix": 0.2 },
+  "sub": { "enabled": "on", "levelDb": 0, "crossoverHz": 90, "model": "classic", "alignment": "foh", "reflectionMix": 0.35, "modeMix": 0.2 },
   "spatial": {
     "paDirectivity": "omni", "paHorizDeg": 90, "paVertDeg": 60,
     "arrayElements": 8, "arrayLengthM": 2.4, "arraySplayDeg": 4, "arrayCurve": 1,
@@ -366,11 +366,11 @@ TottemoLive/
     "directLevelDb": 1.5
   },
   "reverb": {
-    "earlyMix": 0.5, "earlyOrder": 2, "ceilingHeightM": 25,
+    "earlyMix": 0.25, "earlyOrder": 2, "ceilingHeightM": 25,
     "wallMaterial": "concrete", "audienceDensity": 0.8,
     "mix": 0.31, "paCoupling": 1, "fillCoupling": 0,
     "preDelayMs": 25, "decayScale": 1.0, "highDampHz": 9700,
-    "lowCoherence": 1, "lowDecayScale": 1.3, "lowLevelDb": 3, "lowCrossoverHz": 250,
+    "lowCoherence": 1, "lowDecayScale": 1, "lowLevelDb": 0, "lowCrossoverHz": 250,
     "highDecayScale": 0.6, "highDecayHz": 4000, "buildUpMs": 20, "lowBuildUpMs": 25
   },
   "output": { "sampleRate": 48000, "bitDepth": 24, "targetLufs": -14, "ceilingDbTp": -1 }
@@ -553,7 +553,7 @@ v1.4.1 で、新規プロジェクトの初期状態(座席 y = 19 m と、PA・
 直接音は距離に応じて変わるが、残響(拡散音場)の大きさは、リスナーの位置にほぼ依らない。両者が同じ大きさになる距離が臨界距離で、会場の容積 V・残響時間 RT60・PAの指向係数 Q から決まる: dc = 0.057·√(Q·V / RT60)(Sabineの式。V は m³)。会場プリセットは V と Q(=10)を持つ(アリーナ 約40 m、ライブハウス 約7 m、ホール 約16 m、ドーム 約70 m、野外 約215 m)。
 
 - 残響のゲイン = 臨界距離にいるときの、メイン全部の直接音のエネルギーの和(1本のゲイン × √本数)。拡散音場のエネルギーは各スピーカーが放射したエネルギーの和なので、振幅の和(× 本数)ではない。(以前は × 本数で、メイン2本の会場では残響が約 +3 dB 大きすぎた。この修正で**既存の全プロジェクトの残響が約3 dB 小さくなる(音が変わる)**。既定のアリーナ・既定の席で、直接音と残響の比は中域 −3.7 → −0.7 dB、明瞭度 C80(到達から80 msまでとそれ以降のエネルギー比)は 40〜160 Hz で −0.9 → +1.5 dB、700〜1400 Hz で +1.8 → +3.6 dB。低音の余韻(到達から250 ms以降)は、頭(〜80 ms)に対して約2.3 dB 小さくなる)。臨界距離より近い席では直接音が主役、遠い席では残響が主役になり、会場による違いも出る(直接音を `(1 - mix)` で薄める従来のクロスフェードはやめた。全体の音量はラウドネス調整で決まる)
-- `reverb.mix` は、その上の補正: 基準値(0.35)で物理値、0 で残響なし、1 で約+9 dB。会場プリセットの既定値は基準値(会場ごとの違いは臨界距離で表す)。アリーナだけは、新規プロジェクトの既定の会場として聴いて決めた 0.31(プリディレイ 25 ms・高域ダンプ 9700 Hz・立ち上がり 20 / 25 ms も同じく聴いて決めた値。`venue.arenaReverb`)
+- `reverb.mix` は、その上の補正: 基準値(0.35)で物理値、0 で残響なし、1 で約+9 dB。会場プリセットの既定値は基準値(会場ごとの違いは臨界距離で表す)。アリーナだけは、新規プロジェクトの既定の会場として聴いて決めた 0.31(プリディレイ 25 ms・高域ダンプ 9700 Hz・立ち上がり 20 / 25 ms・初期反射量 0.25・低域の残響の長さ 1.0倍とレベル 0 dB も同じく聴いて決めた値。`venue.arenaReverb`)
 - 残響を長くする(`reverb.decayScale`)と臨界距離が縮み、残響が相対的に増える
 - 会場IRは、中域(600〜1400 Hz)のエネルギー密度が、エネルギー1の白色IRと同じになるよう正規化する。高域ダンプ・低域の残響・残響の長さは、残響の中域のレベルを変えずに、それぞれの帯域だけを変える
 - 残響の入力は、スピーカーから放射された音(メインの高域 + サブの低域)で、距離減衰前に畳み込む。残響は、いちばん近いメインスピーカーの直接音が届く時刻から始まる

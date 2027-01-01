@@ -179,12 +179,12 @@ func TestPresetPreservesRoomAndHandlesLegacyUser(t *testing.T) {
 	userDir := filepath.Join(t.TempDir(), "presets")
 	s := &project.PresetStore{UserDir: userDir, Shipped: shipped}
 
-	// 同梱プリセットは新規既定値(earlyMix=0.5, paDirectivity=omni)を使う
+	// 同梱プリセットは新規既定値(earlyMix=0.25, paDirectivity=omni)を使う
 	std, err := s.Load("標準")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if std.Spatial.PaDirectivity != "omni" || std.Reverb.EarlyMix != 0.5 || std.Reverb.EarlyOrder != 2 {
+	if std.Spatial.PaDirectivity != "omni" || std.Reverb.EarlyMix != 0.25 || std.Reverb.EarlyOrder != 2 {
 		t.Errorf("shipped preset should use new defaults: spatial=%+v reverb=%+v", std.Spatial, std.Reverb)
 	}
 
@@ -195,7 +195,7 @@ func TestPresetPreservesRoomAndHandlesLegacyUser(t *testing.T) {
 	if gotClub.Reverb.CeilingHeightM != 3.5 || gotClub.Reverb.WallMaterial != "concrete" || gotClub.Reverb.AudienceDensity != 0.7 {
 		t.Errorf("club room overwritten by shipped preset: %+v", gotClub.Reverb)
 	}
-	if gotClub.Reverb.Mix != 0.31 || gotClub.Reverb.EarlyMix != 0.5 {
+	if gotClub.Reverb.Mix != 0.31 || gotClub.Reverb.EarlyMix != 0.25 {
 		t.Errorf("shipped preset sound fields not applied to club: %+v", gotClub.Reverb)
 	}
 

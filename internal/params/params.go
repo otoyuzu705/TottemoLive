@@ -64,7 +64,7 @@ var specs = []ParamSpec{
 
 	{Path: "sub.enabled", Label: "サブウーファー", Group: "sub", Kind: KindEnum,
 		Options: []string{"off", "on"}, Default: 1, Scale: "linear"},
-	f("sub.levelDb", "サブ レベル", "sub", "dB", -30, 12, 0.5, 3),
+	f("sub.levelDb", "サブ レベル", "sub", "dB", -30, 12, 0.5, 0),
 	logScale(f("sub.crossoverHz", "クロスオーバー周波数", "sub", "Hz", 50, 150, 1, 90)),
 	{Path: "sub.model", Label: "サブ音響モデル", Group: "sub", Kind: KindEnum,
 		Options: []string{"classic", "physical"}, Default: 0, Scale: "linear"},
@@ -91,7 +91,7 @@ var specs = []ParamSpec{
 	advanced(f("spatial.arraySplayDeg", "ラインアレイ角度差", "spatial", "°", 0, 60, 1, 4)),
 	advanced(f("spatial.arrayCurve", "ラインアレイ下段への集中", "spatial", "", 1, 4, 0.1, 1)),
 
-	f("reverb.earlyMix", "初期反射量", "reverb", "", 0, 1.5, 0.01, 0.5),
+	f("reverb.earlyMix", "初期反射量", "reverb", "", 0, 1.5, 0.01, 0.25),
 	advanced(ParamSpec{Path: "reverb.earlyOrder", Label: "初期反射の次数", Group: "reverb", Kind: KindInt, Unit: "次",
 		Min: 1, Max: 2, Step: 1, Default: 2, Scale: "linear", Advanced: true}),
 	f("reverb.ceilingHeightM", "天井高", "reverb", "m", 0, 80, 0.5, 25),
@@ -107,8 +107,8 @@ var specs = []ParamSpec{
 	f("reverb.highDecayScale", "高域の残響の長さ", "reverb", "倍", 0.2, 1, 0.05, 0.6),
 	advanced(logScale(f("reverb.highDecayHz", "高域の残響の境界周波数", "reverb", "Hz", 2000, 12000, 100, 4000))),
 	f("reverb.lowCoherence", "低域の左右の相関", "reverb", "", 0, 1, 0.05, 1),
-	f("reverb.lowDecayScale", "低域の残響の長さ", "reverb", "倍", 0.5, 2.5, 0.05, 1.3),
-	f("reverb.lowLevelDb", "低域の残響レベル", "reverb", "dB", -12, 12, 0.5, 3),
+	f("reverb.lowDecayScale", "低域の残響の長さ", "reverb", "倍", 0.5, 2.5, 0.05, 1),
+	f("reverb.lowLevelDb", "低域の残響レベル", "reverb", "dB", -12, 12, 0.5, 0),
 	f("reverb.buildUpMs", "残響の立ち上がり", "reverb", "ms", 0, 300, 5, 20),
 	f("reverb.lowBuildUpMs", "低域の残響の立ち上がり", "reverb", "ms", 0, 300, 5, 25),
 	advanced(logScale(f("reverb.lowCrossoverHz", "低域の境界周波数", "reverb", "Hz", 80, 500, 5, 250))),

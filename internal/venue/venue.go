@@ -125,9 +125,9 @@ func reverbWithRoom(preDelayMs, highDampHz, lowDecayScale, lowLevelDb, highDecay
 }
 
 // arenaReverb はアリーナの残響。新規プロジェクトの既定の会場なので、聴いて決めた値(残響量を基準値より少し控えめに、
-// プリディレイを短く、高域ダンプを高く、立ち上がりを付ける)にしている。新規プロジェクトの残響(params の表の既定値)と一致させる。
+// プリディレイを短く、高域ダンプを高く、立ち上がりを付け、初期反射と低域の残響を抑える)にしている。新規プロジェクトの残響(params の表の既定値)と一致させる。
 func arenaReverb() project.Reverb {
-	r := reverbWithRoom(25, 9700, 1.3, 3, 0.6, 0.5, 25.0, "concrete", 0.8)
+	r := reverbWithRoom(25, 9700, 1, 0, 0.6, 0.25, 25.0, "concrete", 0.8)
 	r.Mix = 0.31
 	r.BuildUpMs, r.LowBuildUpMs = 20, 25
 	return r
