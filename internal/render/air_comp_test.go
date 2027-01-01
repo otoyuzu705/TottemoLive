@@ -43,7 +43,7 @@ func TestAirCompFlatAtReference(t *testing.T) {
 	fcs := []float64{1000, 2000, 4000, 6300, 8000, 10000, 12500}
 	run := func(seatY, absorption, comp float64) []float64 {
 		p := baseProject()
-		p.Venue = project.DefaultVenue()
+		p.Venue = classicVenue()
 		p.Sources = []project.Source{{ID: "s", Path: "unused.wav", Role: project.RoleMix}} // 読まない(prepare を通すため)
 		p.Sub.Enabled = "off"
 		pr, _ := venue.Get(p.Venue.Preset)
@@ -86,7 +86,7 @@ func TestAirCompFlatAtReference(t *testing.T) {
 // 補正0では reverbIR は BuildIR そのもの。有効なときは長さが同じで、中域は変わらず、高域が補正量だけ持ち上がる。
 func TestReverbIRAirComp(t *testing.T) {
 	p := baseProject()
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	p.Reverb.SubCoupling = 0
 	p.Sources = []project.Source{{ID: "s", Path: "unused.wav", Role: project.RoleMix}} // 読まない(prepare を通すため)
 	pp, err := prepare(p)

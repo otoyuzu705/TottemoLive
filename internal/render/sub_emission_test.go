@@ -11,6 +11,8 @@ import (
 func TestLateSubEmission(t *testing.T) {
 	t.Parallel()
 	p := emissionProject(t)
+	p.Venue.Subs = classicVenue().Subs
+	p.Sub.SetSubSetup(project.ClassicSubSetup())
 	pr, _ := venue.Get("arena")
 	gain := func(p project.Project, f float64) float64 {
 		return firGainDb(lateSubEmissionFIR(lateSubEmissionFor(p, pr)), f)
@@ -47,6 +49,9 @@ func TestLateSubEmission(t *testing.T) {
 	half := card.Clone()
 	half.Reverb.SubCoupling = 0.5
 	check("half coupling", gain(half, 50), full+0.5, -0.5)
+	// アリーナの標準はカーディオイドなので減る
+	def := emissionProject(t)
+	check("arena default 50 Hz", gain(def, 50), -7, -3)
 	// サブだけを鳴らすときは、クロスオーバーより上でもサブの倍率そのもの
 	solo := card.Clone()
 	solo.Venue.Solo = project.SoloSub

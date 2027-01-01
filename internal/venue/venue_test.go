@@ -55,7 +55,7 @@ func TestApply(t *testing.T) {
 	}
 }
 
-func TestApplyPreservesSubModelAndResetsAlignment(t *testing.T) {
+func TestApplyResetsSubs(t *testing.T) {
 	for _, model := range []string{project.SubModelPhysical, project.SubModelClassic} {
 		p := project.New()
 		p.Sub.Model = model
@@ -71,11 +71,8 @@ func TestApplyPreservesSubModelAndResetsAlignment(t *testing.T) {
 			if err != nil {
 				t.Fatalf("model=%s venue=%s: %v", model, pr.ID, err)
 			}
-			if q.Sub.Model != model {
-				t.Errorf("model=%s venue=%s: sub.model got %q, want %q", model, pr.ID, q.Sub.Model, model)
-			}
-			if q.Sub.Alignment != project.SubAlignFOH {
-				t.Errorf("model=%s venue=%s: sub.alignment got %q, want %q", model, pr.ID, q.Sub.Alignment, project.SubAlignFOH)
+			if got := (project.SubSetup{Model: q.Sub.Model, Alignment: q.Sub.Alignment}); got != pr.SubSetup {
+				t.Errorf("model=%s venue=%s: sub setup got %+v, want %+v", model, pr.ID, got, pr.SubSetup)
 			}
 			if !reflect.DeepEqual(q.Venue.Subs, pr.Subs) {
 				t.Errorf("model=%s venue=%s: subs not reset to venue defaults: got %+v, want %+v", model, pr.ID, q.Venue.Subs, pr.Subs)

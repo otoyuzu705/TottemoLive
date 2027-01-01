@@ -48,7 +48,7 @@ func TestApplySoundPresetPreservesSubModelAndAlignment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load %q: %v", info.Name, err)
 		}
-		if sp.Sub.Model != project.SubModelClassic || sp.Sub.Alignment != project.SubAlignFOH {
+		if sp.Sub.Model != project.SubModelPhysical || sp.Sub.Alignment != project.SubAlignManual {
 			t.Errorf("shipped preset %q unexpected sub defaults: %+v", info.Name, sp.Sub)
 		}
 

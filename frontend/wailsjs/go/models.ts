@@ -559,6 +559,20 @@ export namespace project {
 	
 	
 	
+	export class SubSetup {
+	    model: string;
+	    alignment: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SubSetup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.model = source["model"];
+	        this.alignment = source["alignment"];
+	    }
+	}
 
 }
 
@@ -825,6 +839,7 @@ export namespace venue {
 	    speakers: project.Speaker[];
 	    subs: project.Speaker[];
 	    pa: project.PASetup;
+	    subSetup: project.SubSetup;
 	    reverb: project.Reverb;
 	    rt60Sec: number;
 	    volumeM3: number;
@@ -846,6 +861,7 @@ export namespace venue {
 	        this.speakers = this.convertValues(source["speakers"], project.Speaker);
 	        this.subs = this.convertValues(source["subs"], project.Speaker);
 	        this.pa = this.convertValues(source["pa"], project.PASetup);
+	        this.subSetup = this.convertValues(source["subSetup"], project.SubSetup);
 	        this.reverb = this.convertValues(source["reverb"], project.Reverb);
 	        this.rt60Sec = source["rt60Sec"];
 	        this.volumeM3 = source["volumeM3"];

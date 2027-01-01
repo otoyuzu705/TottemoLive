@@ -55,7 +55,7 @@ func bassRatioDb(t *testing.T, p project.Project) float64 {
 func bassProject(src string) project.Project {
 	p := baseProject()
 	p.Sources = []project.Source{{ID: "s", Path: src, Role: project.RoleMix}}
-	p.Venue = project.DefaultVenue()
+	p.Venue = classicVenue()
 	p.Reverb.Mix = 0 // 純音は、ノイズ状の残響IRを通ると耳ごとにランダムな位相・振幅になるので、直接音だけで比べる
 	p.PA.Drive = 0
 	p.PA.CompRatio = 1 // 帯域の比を見るので、非線形な段は外す

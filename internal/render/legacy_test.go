@@ -408,6 +408,11 @@ func applyVenueForTest(p project.Project, id string) project.Project {
 		panic(err)
 	}
 	// legacyRender は Phase1/2(初期反射・観客吸音・PA指向性)を持たないので、baseProject と同様にオフにする
+	// 物理サブモデルも持たないので、カーディオイドの会場は左右1台ずつにする
+	if len(q.Venue.Subs) == 4 {
+		q.Venue.Subs = classicVenue().Subs
+	}
+	q.Sub.SetSubSetup(project.ClassicSubSetup())
 	q.Spatial.SetPASetup(project.OmniPASetup())
 	q.Reverb.EarlyMix = 0
 	q.Reverb.AudienceDensity = 0

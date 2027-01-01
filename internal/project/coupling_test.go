@@ -63,3 +63,28 @@ func TestSubCouplingLegacyDefault(t *testing.T) {
 		}
 	}
 }
+
+// 既定のサブをカーディオイドに変える前のデータは、欠けた項目を左右1台ずつの頃の値で補う。
+func TestLegacySubSetup(t *testing.T) {
+	for src, subs := range map[string]int{
+		`{"venue":{"preset":"arena"}}`:                           2,
+		`{"reverb":{"earlyMix":0.5}}`:                            2,
+		`{"sub":{"levelDb":3}}`:                                  2,
+		`{"venue":{"preset":"arena","subs":[{"id":"S","y":1}]}}`: 1,
+	} {
+		p, err := Parse([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Sub.Model != SubModelClassic || p.Sub.Alignment != SubAlignFOH || len(p.Venue.Subs) != subs {
+			t.Errorf("%s: %+v, %d subs", src, p.Sub, len(p.Venue.Subs))
+		}
+	}
+	p, err := Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Sub.Model != SubModelPhysical || p.Sub.Alignment != SubAlignManual || len(p.Venue.Subs) != 4 {
+		t.Errorf("empty JSON should use the new default: %+v, %d subs", p.Sub, len(p.Venue.Subs))
+	}
+}

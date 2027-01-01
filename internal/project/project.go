@@ -229,7 +229,7 @@ type Project struct {
 }
 
 // DefaultVenue は既定の会場(アリーナ)の設定。venueパッケージのアリーナプリセットと一致させる(テストで確認)。
-// サブウーファーはステージ前の床の左右に置く。
+// サブウーファーはステージ前端の左右に、カーディオイドの組で置く。
 func DefaultVenue() Venue {
 	return Venue{
 		Preset: "arena",
@@ -237,10 +237,7 @@ func DefaultVenue() Venue {
 			{ID: "L", X: -12, Y: 0, Z: 8, AimYawDeg: -5, AimTiltDeg: -27},
 			{ID: "R", X: 12, Y: 0, Z: 8, AimYawDeg: 5, AimTiltDeg: -27},
 		},
-		Subs: []Speaker{
-			{ID: "SubL", X: -7, Y: 1, Z: 0.3},
-			{ID: "SubR", X: 7, Y: 1, Z: 0.3},
-		},
+		Subs: CardioidSubs(10, 2.89),
 	}
 }
 
@@ -401,6 +398,7 @@ type rawPhase12 struct {
 		Speakers json.RawMessage `json:"speakers"`
 		Subs     json.RawMessage `json:"subs"`
 	} `json:"venue"`
+	Sub     *struct{} `json:"sub"`
 	Spatial *struct {
 		PaDirectivity json.RawMessage `json:"paDirectivity"`
 		PaHorizDeg    json.RawMessage `json:"paHorizDeg"`
@@ -418,6 +416,11 @@ type rawPhase12 struct {
 		PaCoupling      json.RawMessage `json:"paCoupling"`
 		SubCoupling     json.RawMessage `json:"subCoupling"`
 	} `json:"reverb"`
+}
+
+// hasContent は、会場か音作りの項目を持つJSONか(空なら新規の既定値をそのまま使う)。
+func (r rawPhase12) hasContent() bool {
+	return r.Venue != nil || r.Sub != nil || r.Spatial != nil || r.Reverb != nil
 }
 
 // isWithoutPaCoupling は、PAの放射を残響に反映する前に保存したJSONか。今までの音を保つため、反映0で読む。
@@ -463,6 +466,12 @@ func Parse(data []byte) (Project, error) {
 	}
 	if raw.Venue != nil && len(raw.Venue.Subs) > 0 {
 		p.Venue.Subs = nil
+	} else if raw.hasContent() {
+		p.Venue.Subs = legacyDefaultSubs()
+	}
+	if raw.hasContent() {
+		// 既定のサブをカーディオイドに変える前に保存したデータで、欠けた項目に新しい既定値が入らないようにする。
+		p.Sub.SetSubSetup(ClassicSubSetup())
 	}
 	if raw.isLegacyWithoutPhase12() {
 		p.Spatial.PaDirectivity = "omni"
