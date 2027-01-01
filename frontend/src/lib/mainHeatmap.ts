@@ -262,8 +262,8 @@ export function sanitizeMainTarget(
     return fillList.some((f) => f.id === sel.id) ? sel : { kind: 'all' }
   }
   if (sel.kind === 'fillKind') {
-    // 2種類そろっているときだけの選択肢なので、片方だけになったら「補助だけ」(同じ範囲)か全台へ戻す
-    if (fillList.length === 0) return { kind: 'all' }
+    // 選んだ種類が無くなったら全台へ、もう一方だけが無くなったら同じ範囲の「補助だけ」へ戻す
+    if (!fillList.some((f) => fillKindOf(f) === sel.fillKind)) return { kind: 'all' }
     return FILL_KINDS.every((k) => fillList.some((f) => fillKindOf(f) === k.kind)) ? sel : { kind: 'fill' }
   }
   return sel

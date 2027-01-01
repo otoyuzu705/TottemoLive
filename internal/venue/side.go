@@ -91,7 +91,7 @@ func FillDelayRef(pr Preset, mains []project.Speaker, f project.Fill) (point [3]
 
 // DefaultSideArrayLayout は会場 pr とメイン mains に対するサイドアレイ(左右1台ずつ)の初期配置と遅延を返す
 // (音量は未設定の 0 dB。音量の提案込みの初期配置は render.DefaultSideArrays を使う)。
-// 最も外側のメインのさらに外側(左右の間隔の 1/4、0.5〜4 m)に同じ高さで並べ、客席の端寄りを向ける。
+// 最も外側のメインのさらに外側(中央からメインまでの距離の 1/4、0.5〜4 m。客席の幅は超えない)に同じ高さで並べ、客席の端寄りを向ける。
 // mains が空なら pr.Speakers を使う。標準の会場プリセットには加えない。
 func DefaultSideArrayLayout(pr Preset, mains []project.Speaker) []project.Fill {
 	if len(mains) == 0 {

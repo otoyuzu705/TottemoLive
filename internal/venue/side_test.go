@@ -63,3 +63,36 @@ func TestSideArrayRefPoints(t *testing.T) {
 	// メインが無くても落ちない
 	_ = SideArrayBoundaryPoint(arena, nil, sides[0])
 }
+
+// メインが標準の左右対称2台でなくても、有限で範囲内の配置と遅延になる。
+func TestDefaultSideArrayLayoutUnusualMains(t *testing.T) {
+	arena, _ := Get("arena")
+	sp := func(x, y float64) project.Speaker { return project.Speaker{X: x, Y: y, Z: 8} }
+	for name, mains := range map[string][]project.Speaker{
+		"centre only":  {sp(0, 0)},
+		"right only":   {sp(12, 0)},
+		"asymmetric":   {sp(-8, 0), sp(15, 2)},
+		"two per side": {sp(-16, 0), sp(-10, 0), sp(10, 0), sp(16, 0)},
+		"at the edge":  {sp(-40, 0), sp(40, 0)},
+		"deep":         {sp(-12, 60), sp(12, 60)},
+	} {
+		sides := DefaultSideArrayLayout(arena, mains)
+		if len(sides) != 2 || sides[0].X >= 0 || sides[1].X <= 0 {
+			t.Fatalf("%s: %+v", name, sides)
+		}
+		for _, f := range sides {
+			for _, v := range []float64{f.X, f.Y, f.Z, f.AimYawDeg, f.AimTiltDeg, f.DelayMs} {
+				if !isFiniteFloat(v) {
+					t.Errorf("%s: non-finite value: %+v", name, f)
+				}
+			}
+			if math.Abs(f.X) > arena.WidthM/2 || f.DelayMs < project.FillDelayMinMs || f.DelayMs > project.FillDelayMaxMs {
+				t.Errorf("%s: out of range: %+v", name, f)
+			}
+		}
+	}
+	// 片側に2台あるときは外側のメインを基準にする
+	if s := DefaultSideArrayLayout(arena, []project.Speaker{sp(-16, 0), sp(-10, 0), sp(10, 0), sp(16, 0)}); s[1].X != 20 {
+		t.Errorf("SR x = %v, want 20", s[1].X)
+	}
+}
