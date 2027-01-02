@@ -997,3 +997,22 @@ func TestRecordArrayCurveComparison(t *testing.T) {
 		}
 	}
 }
+
+// 標準のラインアレイの傾き・開き角・下段への集中は、標準配置に角度の提案を適用した値と一致する。
+func TestPresetArrayMatchesSuggestion(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"hall", "arena", "dome"} {
+		p, err := venue.Apply(project.New(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := SuggestArray(context.Background(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tilt := p.Venue.Speakers[0].AimTiltDeg; s.TiltDeg != tilt || s.SplayDeg != p.Spatial.ArraySplayDeg || s.Curve != p.Spatial.ArrayCurve {
+			t.Errorf("%s: tilt %v splay %v curve %v, SuggestArray gives %v %v %v",
+				id, tilt, p.Spatial.ArraySplayDeg, p.Spatial.ArrayCurve, s.TiltDeg, s.SplayDeg, s.Curve)
+		}
+	}
+}
