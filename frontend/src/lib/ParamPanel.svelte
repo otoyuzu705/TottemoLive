@@ -5,6 +5,7 @@
   import { app } from './store.svelte'
   import { getPath, setPath } from './paths'
   import { clamp, decimals, fmt, fromPos, snap, toPos } from './format'
+  import { paDirectivityDefaultFor } from './lineArray'
   import { isSubPhysical, isSubPhysicalOnlyPath, subAlignmentOf, subDefaultForPath, subSetupDefaultFor } from './subArray'
   import { createDebouncedLatest } from './subHeatmap'
   import {
@@ -277,6 +278,10 @@
   /** 既定値。残響とメインPAの種類・開き方は会場ごとに既定値が違うので、選択中の会場プリセットの値を使う。 */
   function defaultOf(spec: params.ParamSpec): number | string {
     const pr = app.venues.find((v) => v.id === app.proj?.venue.preset)
+    // ↺ はメインPAの傾きを戻さないので、傾きが標準と違うときは今の配置に合う種類にする
+    if (pr && spec.path === 'spatial.paDirectivity') {
+      return paDirectivityDefaultFor(pr.pa.paDirectivity, pr.speakers, app.proj?.venue.speakers)
+    }
     if (spec.path.startsWith('spatial.')) {
       const v = pr ? getPath(pr, spec.path.replace('spatial.', 'pa.')) : undefined
       if (typeof v === 'number' || typeof v === 'string') return v
@@ -286,7 +291,7 @@
     if (spec.path === 'sub.alignment') return subSetupDefaultFor(app.proj?.venue.subs).alignment
     if (spec.path.startsWith('reverb.')) {
       const v = pr ? getPath(pr, spec.path) : undefined
-      if (typeof v === 'number') return v
+      if (typeof v === 'number' || (typeof v === 'string' && v !== '')) return v
     }
     return spec.kind === 'enum' ? spec.options[spec.default] : spec.default
   }

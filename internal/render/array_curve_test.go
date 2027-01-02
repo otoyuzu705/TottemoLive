@@ -1006,7 +1006,13 @@ func TestPresetArrayMatchesSuggestion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := SuggestArray(context.Background(), p)
+		// 標準のままだと「変更不要」で今の値が返り、少し違う値を見逃すので、別の設定から提案させる
+		q := p.Clone()
+		q.Spatial.PaDirectivity = spatial.DirectivityOmni
+		for i := range q.Venue.Speakers {
+			q.Venue.Speakers[i].AimTiltDeg = -10
+		}
+		s, err := SuggestArray(context.Background(), q)
 		if err != nil {
 			t.Fatal(err)
 		}

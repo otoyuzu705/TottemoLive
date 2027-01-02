@@ -17,6 +17,7 @@ import {
   isLineArraySingleHorn,
   reachDepthAtPitch,
   speakerBasis,
+  paDirectivityDefaultFor,
 } from './lineArray.ts'
 
 const EPS = 1e-6
@@ -407,4 +408,13 @@ test('intersectRayWithEarPlane and reach formatting handle hits, overshoot, and 
   )
   assert.equal(upLines.top, '上端 +2° → 最後列の先')
   assert.ok(upLines.bottom.startsWith('下端 −20° → '))
+})
+
+test('PAの種類の既定は、傾きが会場の標準から大きく外れていたら無指向にする', () => {
+  const std = [{ aimTiltDeg: -28 }, { aimTiltDeg: -28 }]
+  const d = 'line-array-detailed'
+  assert.equal(paDirectivityDefaultFor(d, std, std), d)
+  assert.equal(paDirectivityDefaultFor(d, std, [{ aimTiltDeg: -24 }, { aimTiltDeg: -28 }]), d)
+  assert.equal(paDirectivityDefaultFor(d, std, [{ aimTiltDeg: -8 }, { aimTiltDeg: -8 }]), 'omni')
+  assert.equal(paDirectivityDefaultFor('omni', [{ aimTiltDeg: -5 }], [{ aimTiltDeg: -30 }]), 'omni')
 })

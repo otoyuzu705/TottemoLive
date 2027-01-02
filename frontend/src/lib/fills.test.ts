@@ -7,6 +7,7 @@ import {
   FILL_DEFAULT_VERT,
   FILL_GAIN_MAX,
   FILL_GAIN_MIN,
+  FILL_LOUD_AS_SUGGESTED_TEXT,
   FILL_LOUD_WARN_TEXT,
   areAllFillsMuted,
   buildFillSuggestKey,
@@ -287,4 +288,11 @@ test('delay speakers are a separate kind', () => {
   assert.equal(getCoverageHint(sug, 'delay'), '')
   assert.notEqual(getCoverageHint({ ...sug, mainDb: -2 }, 'delay'), '')
   assert.equal(getCoverageHint({ ...sug, mainDb: -2 }, 'front'), '')
+})
+
+test('フロントフィルが提案どおりの音量なら、大きすぎるという警告ではなく会場の説明を出す', () => {
+  const sug = { gainDb: -7.2, mainDb: -13.7, fillMinusMainDb: 10.7, currentFillMinusMainDb: 10.7, hasCurrentFillDb: true, rawGainDb: -7.2, capped: false, centerMainDb: 0, fillZeroDb: 4.2, clamped: false, unavailable: false }
+  assert.equal(getFillLoudWarning(sug, 'front'), FILL_LOUD_AS_SUGGESTED_TEXT)
+  assert.equal(getFillLoudWarning({ ...sug, currentFillMinusMainDb: 14 }, 'front'), FILL_LOUD_WARN_TEXT)
+  assert.equal(getFillLoudWarning({ ...sug, fillMinusMainDb: 2.7 }, 'front'), FILL_LOUD_WARN_TEXT)
 })

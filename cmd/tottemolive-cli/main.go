@@ -73,7 +73,7 @@ func cmdRender(args []string) error {
 	projPath, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	out := fs.String("o", "", "出力WAVのパス")
-	venueID := fs.String("venue", "", "会場プリセットを切り替える(speakers と reverb.* を上書き)")
+	venueID := fs.String("venue", "", "会場プリセットを切り替える(スピーカーとサブの配置、PAの種類と開き方、サブの方式、reverb.* を上書き)")
 	var sets setFlags
 	fs.Var(&sets, "set", "パラメーターの上書き。パス=値(複数可)")
 	if err := fs.Parse(rest); err != nil {
