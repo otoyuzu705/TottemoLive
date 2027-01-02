@@ -653,6 +653,8 @@ Go本体の依存はWailsとgonumに絞り、重いものは子プロセスと�
 | 会場IR | OpenAIRなど | IRごとにライセンス条件が異なる |
 | ステム分離 | Demucs(Python、子プロセス) | 重くGPU推奨。初版では任意機能。`demucs --two-stems=vocals -n htdemucs -o <出力先> <音源>` を呼び、`vocals.wav` と `no_vocals.wav` を伴奏と合わせて使う。進捗は標準エラーの `NN%|` 表示から読む |
 
+アプリに組み込む部品(Goの標準ライブラリと依存、画面に入るnpmパッケージ、KEMAR)の著作権表示と利用条件は `THIRD_PARTY_LICENSES.txt` にまとめ、配布ZIPに入れる。`scripts/third-party-licenses.py` がWindowsとMacの依存から生成し、CIが最新であることを確かめる。
+
 変換した音源を公開する場合は、原曲側の利用条件に従う。piaproで配布されているインストも、その配布条件の範囲で使う。
 
 ## マイルストーン

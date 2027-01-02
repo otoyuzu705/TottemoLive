@@ -47,17 +47,29 @@ class ReleaseTests(unittest.TestCase):
         instructions = self.root / 'docs/INSTALL.md'
         instructions.parent.mkdir()
         instructions.write_text('installation fixture')
+        (self.root / 'THIRD_PARTY_LICENSES.txt').write_text('license fixture')
         result = self.run_script('package.py', '--target', 'windows-amd64', '--root', self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = self.root / 'dist/TottemoLive-windows-amd64.zip'
         with zipfile.ZipFile(archive) as zipped:
-            self.assertEqual(set(zipped.namelist()), {'TottemoLive.exe', 'INSTALL.md'})
+            self.assertEqual(set(zipped.namelist()), {'TottemoLive.exe', 'INSTALL.md', 'THIRD_PARTY_LICENSES.txt'})
             self.assertEqual(zipped.read('TottemoLive.exe'), b'Windows fixture')
             self.assertEqual(zipped.read('INSTALL.md'), b'installation fixture')
+            self.assertEqual(zipped.read('THIRD_PARTY_LICENSES.txt'), b'license fixture')
         checksum = archive.with_suffix('.zip.sha256').read_text()
         self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n')
 
     def test_missing_binary_produces_no_archive(self):
+        result = self.run_script('package.py', '--target', 'windows-amd64', '--root', self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'dist/TottemoLive-windows-amd64.zip').exists())
+
+    def test_missing_license_notices_produce_no_archive(self):
+        binary = self.root / 'build/bin/TottemoLive.exe'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'Windows fixture')
+        (self.root / 'docs').mkdir()
+        (self.root / 'docs/INSTALL.md').write_text('installation fixture')
         result = self.run_script('package.py', '--target', 'windows-amd64', '--root', self.root)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'dist/TottemoLive-windows-amd64.zip').exists())
@@ -71,6 +83,7 @@ class ReleaseTests(unittest.TestCase):
         instructions = self.root / 'docs/INSTALL.md'
         instructions.parent.mkdir()
         instructions.write_text('installation fixture')
+        (self.root / 'THIRD_PARTY_LICENSES.txt').write_text('license fixture')
         result = self.run_script('package.py', '--target', 'macos-arm64', '--root', self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = self.root / 'dist/TottemoLive-macos-arm64.zip'
@@ -79,6 +92,7 @@ class ReleaseTests(unittest.TestCase):
         app_binary = extracted / 'TottemoLive.app/Contents/MacOS/TottemoLive'
         self.assertTrue(app_binary.stat().st_mode & 0o111)
         self.assertEqual((extracted / 'INSTALL.md').read_text(), 'installation fixture')
+        self.assertEqual((extracted / 'THIRD_PARTY_LICENSES.txt').read_text(), 'license fixture')
         subprocess.run([str(app_binary)], check=True)
 
 
