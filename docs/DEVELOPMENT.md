@@ -96,9 +96,17 @@ python3 scripts/package.py --target macos-arm64
 ```
 
 `--target`にはwindows-amd64、macos-amd64、macos-arm64を指定できます。
-ZIPには実行ファイルと`docs/INSTALL.md`（`INSTALL.md`として）が入ります。
+ZIPには実行ファイル、`docs/INSTALL.md`（`INSTALL.md`として）、組み込んだ部品の利用条件をまとめた`THIRD_PARTY_LICENSES.txt`が入ります。
 MacのZIP作成はdittoを使うためMac上で実行してください。
 ZIPと.zip.sha256は`dist`に出力されます。
+
+Goやnpmのアプリに入る依存を変えたときは、`npm ci`の後に利用条件の一覧を作り直してコミットします。CIは`--check`で、一覧が依存と一致することを確かめます。
+
+```sh
+python scripts/third-party-licenses.py
+```
+
+画面に入るnpmパッケージを増やしたときは、スクリプトの`NPM_PACKAGES`にも加えてください。
 
 ## アーキテクチャの概要
 
@@ -145,7 +153,7 @@ TottemoLive/
 ├── assets/                  同梱アセット（出荷時の音作りプリセットなど）
 ├── frontend/                Svelte + TypeScript（src/lib に各パネル、wailsjs は生成物）
 ├── build/                   Wailsのビルド設定・アイコン
-├── scripts/                 配布ZIPの作成、リリース時のバージョン設定とそのテスト
+├── scripts/                 配布ZIPと利用条件の一覧の作成、リリース時のバージョン設定とそのテスト
 ├── docs/                    インストール手順、このガイド、画像
 └── .github/workflows/       CI・リリース用ワークフロー
 ```

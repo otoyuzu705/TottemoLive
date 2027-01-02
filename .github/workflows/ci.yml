@@ -50,6 +50,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Check third-party license notices
+        run: |
+          go mod download
+          python scripts/third-party-licenses.py --check
       - name: Check, test and build frontend
         working-directory: frontend
         run: |

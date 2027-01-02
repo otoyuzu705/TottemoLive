@@ -201,4 +201,5 @@ WindowsではWebView2 Runtimeも必要です（導入済みなら不要）。
 
 - デスクトップアプリの枠組みに[Wails](https://wails.io/)、画面に[Svelte](https://svelte.dev/)、FFTに[gonum](https://www.gonum.org/)を使っています
 - 音源の読み込みと書き出しには、利用者が別途インストールした[FFmpeg](https://ffmpeg.org/)を子プロセスとして呼び出します。FFmpegはアプリに同梱していません
+- アプリに組み込んでいる部品の著作権表示と利用条件は[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)にまとめています。配布ZIPにも入っています
 - ステム分離には、利用者が別途インストールした[Demucs](https://github.com/facebookresearch/demucs)を子プロセスとして呼び出します

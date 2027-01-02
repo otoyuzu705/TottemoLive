@@ -100,6 +100,7 @@ M1 エンジンとCLI(済) → M2 Wails骨格と音作りパネル・プレビ�
 `assets/` に入れるIR・HRIRは素材ごとにライセンスが違う。同梱する前に個別に再配布条件を確認し、未確認の素材をコミットしない。
 
 - MIT KEMAR は `assets/hrir/compact.zip` をそのまま埋め込む。出典と条件を `assets/hrir/NOTICE.md` に記録し、配布用 `docs/INSTALL.md` に著者名を明記する。
+- アプリに組み込む部品の利用条件は `THIRD_PARTY_LICENSES.txt` にまとめ、配布ZIPに入れる。依存を変えたら `python scripts/third-party-licenses.py` で作り直す(CIが `--check` で確かめる)
 - FFmpegを同梱する場合はLGPLビルドを使い、ライセンス表記を付ける
 
 ## git運用
