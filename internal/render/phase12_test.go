@@ -265,7 +265,7 @@ func TestApplyStandardPresetKeepsVenueRoom(t *testing.T) {
 }
 
 // 会場別に、中央・奥行きの半分の席(サブOFF、既定 distanceRolloff=0.55)での直接音に対する後期残響比を計測する。
-// 広帯域の左右無相関ホワイトノイズで、既定(omni)では全会場で後期残響が直接音を上回らないこと(late/direct < 0 dB)を確認する。
+// 広帯域の左右無相関ホワイトノイズで、無指向と、会場の標準のPA(pr.PA)では、全会場で後期残響が直接音を上回らないこと(late/direct < 0 dB)を確認する。
 func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 	energy := func(buf [][]float32) float64 {
 		var sum float64
@@ -295,7 +295,7 @@ func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 		pr, _ := venue.Get(id)
 		ratios := map[string]float64{}
 		var dc, d0 float64
-		for _, dir := range []string{spatial.DirectivityOmni, spatial.DirectivityHorn, spatial.DirectivityLineArray} {
+		for _, dir := range []string{"default", spatial.DirectivityOmni, spatial.DirectivityHorn, spatial.DirectivityLineArray} {
 			p := project.New()
 			p, err := venue.Apply(p, id)
 			if err != nil {
@@ -303,7 +303,9 @@ func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 			}
 			p.Sources = []project.Source{{ID: "s", Path: "synth:1", Role: project.RoleMix}}
 			p.Sub.Enabled = "off"
-			p.Spatial.PaDirectivity = dir
+			if dir != "default" {
+				p.Spatial.PaDirectivity = dir
+			}
 			p.Listener = project.Listener{X: 0, Y: pr.DepthM / 2, Z: 1.2}
 			pp, err := prepare(p)
 			if err != nil {
@@ -330,10 +332,12 @@ func TestDefaultDirectToLateRatioByVenue(t *testing.T) {
 			eLate := energy(late) * float64(g.reverb*g.reverb)
 			ratios[dir] = 10 * math.Log10(eLate/eDirect)
 		}
-		t.Logf("%-10s d=%.1fm dc=%.1fm  late/direct: omni=%+.1f dB, horn=%+.1f dB, line-array=%+.1f dB",
-			id, d0, dc, ratios[spatial.DirectivityOmni], ratios[spatial.DirectivityHorn], ratios[spatial.DirectivityLineArray])
-		if ratios[spatial.DirectivityOmni] >= 0 {
-			t.Errorf("%s: default omni has late reverb exceeding direct sound (%+.1f dB)", id, ratios[spatial.DirectivityOmni])
+		t.Logf("%-10s d=%.1fm dc=%.1fm  late/direct: default=%+.1f dB, omni=%+.1f dB, horn=%+.1f dB, line-array=%+.1f dB",
+			id, d0, dc, ratios["default"], ratios[spatial.DirectivityOmni], ratios[spatial.DirectivityHorn], ratios[spatial.DirectivityLineArray])
+		for _, dir := range []string{"default", spatial.DirectivityOmni} {
+			if ratios[dir] >= 0 {
+				t.Errorf("%s: %s has late reverb exceeding direct sound (%+.1f dB)", id, dir, ratios[dir])
+			}
 		}
 	}
 }

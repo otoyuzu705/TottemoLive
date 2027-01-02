@@ -23,6 +23,8 @@ export const FILL_TILT_MAX = 90
 
 export const FILL_DELAY_DRIFT_WARN_MS = 2.0
 export const FILL_LOUD_WARN_DB = 6.0
+export const FILL_LOUD_AS_SUGGESTED_TEXT =
+  'ステージ直前にはメインの音が届きにくいため、提案どおりの音量でも歌声が足元から聴こえやすくなります。気になるときは音量を下げてください'
 export const FILL_LOUD_WARN_TEXT = '歌声が足元から聴こえやすくなります'
 export const SIDE_LOUD_WARN_TEXT = '提案より大きく、左右の席でサイドアレイの音が目立ちやすくなります'
 export const SIDE_ENOUGH_DB = -4.0
@@ -357,7 +359,9 @@ export function getFillLoudWarning(
     const text = kind === 'side' ? SIDE_LOUD_WARN_TEXT : DELAY_LOUD_WARN_TEXT
     return diff !== null && sug && diff - sug.fillMinusMainDb > FILL_LOUD_WARN_DB ? text : ''
   }
-  if (diff !== null && diff > FILL_LOUD_WARN_DB) {
+  if (diff !== null && sug && diff > FILL_LOUD_WARN_DB) {
+    // 提案どおりの音量なら、下げるべき設定ではなく会場とメインPAの向きによるもの
+    if (sug.fillMinusMainDb > FILL_LOUD_WARN_DB && diff - sug.fillMinusMainDb < 1) return FILL_LOUD_AS_SUGGESTED_TEXT
     return FILL_LOUD_WARN_TEXT
   }
   return ''

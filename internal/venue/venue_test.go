@@ -664,8 +664,25 @@ func TestApplySwitchesPASetup(t *testing.T) {
 		if q.Spatial.PASetup() != pr.PA {
 			t.Errorf("%s: PA = %+v, want %+v", pr.ID, q.Spatial.PASetup(), pr.PA)
 		}
-		if pr.ID != "arena" && pr.PA != project.OmniPASetup() {
+		// 広い屋内の3会場は詳細ラインアレイ、ほかは無指向
+		large := pr.ID == "hall" || pr.ID == "arena" || pr.ID == "dome"
+		if got := pr.PA.PaDirectivity == "line-array-detailed"; got != large {
+			t.Errorf("%s: PA = %q", pr.ID, pr.PA.PaDirectivity)
+		}
+		if !large && pr.PA != project.OmniPASetup() {
 			t.Errorf("%s: PA should stay omni", pr.ID)
+		}
+	}
+}
+
+// 屋内の5会場は、試聴で決めた控えめな初期反射と低域の残響にそろえる。
+func TestIndoorPresetReverb(t *testing.T) {
+	for _, pr := range List() {
+		if pr.ID == "outdoor" {
+			continue
+		}
+		if r := pr.Reverb; r.EarlyMix != 0.25 || r.LowLevelDb != 0 || r.LowDecayScale != 1 {
+			t.Errorf("%s: early %v, low %v dB x%v", pr.ID, r.EarlyMix, r.LowLevelDb, r.LowDecayScale)
 		}
 	}
 }

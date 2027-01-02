@@ -156,21 +156,3 @@ func TestLateEmissionFillOnly(t *testing.T) {
 		t.Errorf("fill-only reverb: %g / %g (%.2f dB, want 6)", e0, e6, db)
 	}
 }
-
-// アリーナの既定のPAは、標準配置の詳細ラインアレイに対する角度の提案と一致する。
-func TestArenaDefaultPAMatchesSuggestion(t *testing.T) {
-	t.Parallel()
-	p := emissionProject(t)
-	p.Spatial.PaDirectivity = spatial.DirectivityLineArrayDetailed
-	for i := range p.Venue.Speakers {
-		p.Venue.Speakers[i].AimTiltDeg = -10
-	}
-	s, err := SuggestArray(context.Background(), p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pr, _ := venue.Get("arena")
-	if s.TiltDeg != pr.Speakers[0].AimTiltDeg || s.SplayDeg != pr.PA.ArraySplayDeg || s.Curve != pr.PA.ArrayCurve {
-		t.Errorf("suggestion tilt %v splay %v curve %v, default tilt %v %+v", s.TiltDeg, s.SplayDeg, s.Curve, pr.Speakers[0].AimTiltDeg, pr.PA)
-	}
-}

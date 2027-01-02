@@ -11,7 +11,7 @@ type PASetup struct {
 	ArrayCurve    float64 `json:"arrayCurve"`
 }
 
-// OmniPASetup は無指向の設定。アリーナ以外の会場の既定で、
+// OmniPASetup は無指向の設定。クラブ・ライブハウス・野外フェスの既定で、
 // 新規プロジェクトの既定をラインアレイに変える前の値でもある(項目が欠けた保存済みデータを補う)。
 func OmniPASetup() PASetup {
 	return PASetup{PaDirectivity: "omni", PaHorizDeg: 90, PaVertDeg: 60,

@@ -46,7 +46,7 @@ var presets = []Preset{
 		Subs:     subs(1.2),
 		SubSetup: project.ClassicSubSetup(),
 		PA:       project.OmniPASetup(),
-		Reverb:   reverbWithRoom(5, 9000, 1.2, 3, 0.8, 0.5, 3.5, "concrete", 0.7),
+		Reverb:   reverbWithRoom(5, 9000, 1, 0, 0.8, 0.25, 3.5, "concrete", 0.7),
 		RT60Sec:  0.35,
 		VolumeM3: 280, Q: 10},
 	{ID: "livehouse", Name: "ライブハウス", WidthM: 12, DepthM: 14, HeightM: 5.0,
@@ -55,16 +55,16 @@ var presets = []Preset{
 		Subs:     subs(2),
 		SubSetup: project.ClassicSubSetup(),
 		PA:       project.OmniPASetup(),
-		Reverb:   reverbWithRoom(8, 7000, 1.3, 3, 0.75, 0.5, 5.0, "curtain", 0.8),
+		Reverb:   reverbWithRoom(8, 7000, 1, 0, 0.75, 0.25, 5.0, "curtain", 0.8),
 		RT60Sec:  0.5,
 		VolumeM3: 840, Q: 10},
 	{ID: "hall", Name: "ホール", WidthM: 30, DepthM: 40, HeightM: 12.0,
 		WallMaterial: "wood", AudienceDensity: 0.7,
-		Speakers: aimedSpeakers(7, 6, 5, -8),
+		Speakers: aimedSpeakers(7, 6, 5, -28),
 		Subs:     project.CardioidSubs(7.5, 0.42),
 		SubSetup: project.CardioidSubSetup(),
-		PA:       project.OmniPASetup(),
-		Reverb:   reverbWithRoom(25, 6500, 1.3, 3, 0.65, 0.5, 12.0, "wood", 0.7),
+		PA:       lineArrayPA(42, 1.8),
+		Reverb:   reverbWithRoom(25, 6500, 1, 0, 0.65, 0.25, 12.0, "wood", 0.7),
 		RT60Sec:  1.8,
 		VolumeM3: 14400, Q: 10},
 	{ID: "arena", Name: "アリーナ", WidthM: 80, DepthM: 70, HeightM: 25.0,
@@ -72,7 +72,7 @@ var presets = []Preset{
 		Speakers: aimedSpeakers(12, 8, 5, -27),
 		Subs:     project.CardioidSubs(10, 2.89),
 		SubSetup: project.CardioidSubSetup(),
-		PA:       arenaPA(),
+		PA:       lineArrayPA(38, 1.5),
 		Reverb:   arenaReverb(),
 		RT60Sec:  2.8,
 		VolumeM3: 140000, Q: 10},
@@ -87,11 +87,11 @@ var presets = []Preset{
 		VolumeM3: 1000000, Q: 10},
 	{ID: "dome", Name: "ドーム", WidthM: 120, DepthM: 100, HeightM: 50.0,
 		WallMaterial: "membrane", AudienceDensity: 0.8,
-		Speakers: aimedSpeakers(18, 14, 5, -12),
+		Speakers: aimedSpeakers(18, 14, 5, -31),
 		Subs:     project.CardioidSubs(10, 10),
 		SubSetup: project.CardioidSubSetup(),
-		PA:       project.OmniPASetup(),
-		Reverb:   reverbWithRoom(70, 5500, 1.4, 3, 0.55, 0.5, 50.0, "membrane", 0.8),
+		PA:       lineArrayPA(44, 2),
+		Reverb:   reverbWithRoom(70, 5500, 1, 0, 0.55, 0.25, 50.0, "membrane", 0.8),
 		RT60Sec:  3.8,
 		VolumeM3: 600000, Q: 10},
 }
@@ -147,11 +147,11 @@ func arenaReverb() project.Reverb {
 	return r
 }
 
-// arenaPA はアリーナのメインPA。標準配置の詳細ラインアレイに角度の提案(render.SuggestArray)を適用した値で、
-// スピーカーの傾き −27° と組になる。新規プロジェクトの既定値(params の表)と一致させる。
-func arenaPA() project.PASetup {
+// lineArrayPA は詳細ラインアレイのメインPA。開き角と下段への集中は、標準配置に角度の提案(render.SuggestArray)を
+// 適用した値で、スピーカーの傾き(Speakers の AimTiltDeg)と組になる。アリーナの値は新規プロジェクトの既定値(params の表)と一致させる。
+func lineArrayPA(splayDeg, curve float64) project.PASetup {
 	a := project.OmniPASetup()
-	a.PaDirectivity, a.ArraySplayDeg, a.ArrayCurve = "line-array-detailed", 38, 1.5
+	a.PaDirectivity, a.ArraySplayDeg, a.ArrayCurve = "line-array-detailed", splayDeg, curve
 	return a
 }
 

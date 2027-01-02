@@ -5,6 +5,25 @@ export const PA_DIRECTIVITY_HORN = 'horn'
 export const PA_DIRECTIVITY_LINE_ARRAY = 'line-array'
 export const PA_DIRECTIVITY_LINE_ARRAY_DETAILED = 'line-array-detailed'
 
+/** 会場の標準の傾きから、これより外れていたら標準のラインアレイの開き方と合わないとみなす(度) */
+export const PA_DEFAULT_TILT_TOLERANCE_DEG = 10
+
+/**
+ * 今のメインPAの傾きに合う、PAの種類の既定値。
+ * 標準のラインアレイの開き角・下段への集中は、標準の傾きと組で決めた値なので、傾きが大きく違う配置
+ * (標準を変える前に保存したプロジェクトなど)では、向きの影響を受けない無指向を既定とみなす。
+ */
+export function paDirectivityDefaultFor(
+  presetDirectivity: string,
+  presetSpeakers: readonly { aimTiltDeg?: number }[] | null | undefined,
+  speakers: readonly { aimTiltDeg?: number }[] | null | undefined,
+): string {
+  if (presetDirectivity !== PA_DIRECTIVITY_LINE_ARRAY_DETAILED || !presetSpeakers?.length) return presetDirectivity
+  const std = presetSpeakers[0].aimTiltDeg ?? 0
+  const off = (speakers ?? []).some((s) => Math.abs((s.aimTiltDeg ?? 0) - std) > PA_DEFAULT_TILT_TOLERANCE_DEG)
+  return off ? PA_DIRECTIVITY_OMNI : presetDirectivity
+}
+
 const MAX_SPLAY_DEG = 170
 const MAX_ELEMENTS = 64
 const STRAIGHT_EPS_RAD = 1e-6
